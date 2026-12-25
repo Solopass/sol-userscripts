@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GatKam - Watch History
 // @namespace    https://github.com/Solopass/gatkam
-// @version      1.1.1
+// @version      1.2.0
 // @description  Records every YouTube video you watch (title, channel, time, how much you played, at what speed) in this browser, with export, Google Takeout import and a copy on disk through the GatKam logger.
 // @author       Solopass
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/gatkam-history.user.js
@@ -100,6 +100,7 @@
     }
     return out;
   }
+  var coveredSec = (ranges) => ranges.reduce((s, r) => s + (r[1] - r[0]), 0);
   var r1 = (n) => n === null ? null : Math.round(n * 10) / 10;
   function toLine(w, video) {
     const { pending, syncedAt, ...rest } = w;
@@ -211,20 +212,69 @@
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
   };
   var isShortRow = (r) => r.w.page === "shorts" || !!r.v?.isShort;
-  function filterRows(rows, query, kind) {
-    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  var isFinishedRow = (r) => {
+    if (r.w.endedAtEnd)
+      return true;
+    const len = r.v?.lengthSec || 0;
+    return len > 0 && coveredSec(r.w.ranges) / len >= 0.85;
+  };
+  var rowChannelKey = (r) => r.v?.channelId || r.v?.channel || "";
+  var rowSpeed = (r) => r.w.watchedSec && r.w.wallSec && r.w.wallSec > 0 ? r.w.watchedSec / r.w.wallSec : 0;
+  function filterPanelRows(rows, opts) {
+    const kind = opts.kind ?? "all";
+    const range = opts.range ?? "all";
+    const sort = opts.sort ?? "newest";
+    const now = opts.now ?? Date.now();
+    const channelFilter = (opts.channel || "").trim();
+    const words = (opts.query || "").toLowerCase().split(/\s+/).filter(Boolean);
+    const today = range === "today" ? dayKey(now) : "";
+    const minTs = range === "7d" ? now - 7 * 86400000 : range === "30d" ? now - 30 * 86400000 : range === "90d" ? now - 90 * 86400000 : 0;
+    let rewatchIds = null;
+    if (kind === "rewatched") {
+      const counts = new Map;
+      for (const r of rows)
+        counts.set(r.w.videoId, (counts.get(r.w.videoId) || 0) + 1);
+      rewatchIds = new Set;
+      for (const [id, c] of counts)
+        if (c > 1)
+          rewatchIds.add(id);
+    }
     const out = rows.filter((r) => {
       if (kind === "takeout" && r.w.source !== "takeout")
+        return false;
+      if (kind === "gatkam" && r.w.source !== "gatkam")
         return false;
       if (kind === "shorts" && !isShortRow(r))
         return false;
       if (kind === "videos" && isShortRow(r))
         return false;
+      if (kind === "finished" && !isFinishedRow(r))
+        return false;
+      if (kind === "looped" && !(r.w.loops > 0))
+        return false;
+      if (rewatchIds && !rewatchIds.has(r.w.videoId))
+        return false;
+      if (today && (r.day ?? dayKey(r.w.start)) !== today)
+        return false;
+      if (minTs > 0 && r.w.start < minTs)
+        return false;
+      if (channelFilter) {
+        const key = rowChannelKey(r);
+        const name = r.v?.channel || "";
+        if (key !== channelFilter && name !== channelFilter)
+          return false;
+      }
       if (!words.length)
         return true;
       const hay = `${r.v?.title || ""} ${r.v?.channel || ""}`.toLowerCase();
       return words.every((w) => hay.includes(w));
     });
+    if (sort === "oldest")
+      return out.sort((a, b) => a.w.start - b.w.start);
+    if (sort === "wall")
+      return out.sort((a, b) => (b.w.wallSec || 0) - (a.w.wallSec || 0) || b.w.start - a.w.start);
+    if (sort === "speed")
+      return out.sort((a, b) => rowSpeed(b) - rowSpeed(a) || b.w.start - a.w.start);
     for (let i = 1;i < out.length; i++)
       if (out[i - 1].w.start < out[i].w.start)
         return out.sort((a, b) => b.w.start - a.w.start);
@@ -247,21 +297,104 @@
   function historyTotals(rows, now) {
     const today = dayKey(now);
     const weekStart = now - 7 * 86400000;
-    let t = 0, wk = 0, all = 0;
+    const monthStart = now - 30 * 86400000;
+    let t = 0, wk = 0, mo = 0, all = 0;
+    let speedWatched = 0, speedWall = 0;
     const vids = new Set;
     const chans = new Set;
     for (const r of rows) {
       const s = r.w.wallSec || 0;
       all += s;
+      if (r.w.start >= monthStart)
+        mo += s;
       if (r.w.start >= weekStart)
         wk += s;
-      if (dayKey(r.w.start) === today)
+      if ((r.day ?? dayKey(r.w.start)) === today)
         t += s;
+      if (r.w.watchedSec && r.w.wallSec && r.w.wallSec > 0) {
+        speedWatched += r.w.watchedSec;
+        speedWall += r.w.wallSec;
+      }
       vids.add(r.w.videoId);
       if (r.v?.channelId || r.v?.channel)
         chans.add(r.v.channelId || r.v.channel);
     }
-    return { today: t, week: wk, all, watches: rows.length, videos: vids.size, channels: chans.size };
+    return {
+      today: t,
+      week: wk,
+      month: mo,
+      all,
+      watches: rows.length,
+      videos: vids.size,
+      channels: chans.size,
+      avgSpeed: speedWall > 0 ? Math.round(speedWatched / speedWall * 100) / 100 : null
+    };
+  }
+  function historyBreakdown(rows, now, topLimit = 10) {
+    const chMap = new Map;
+    const srcMap = new Map;
+    const dayMap = new Map;
+    for (const r of rows) {
+      const s = r.w.wallSec || 0;
+      const cKey = rowChannelKey(r);
+      if (cKey) {
+        let c = chMap.get(cKey);
+        if (!c) {
+          c = { key: cKey, name: r.v?.channel || cKey, watches: 0, wallSec: 0, watchedSec: 0, speedWall: 0 };
+          chMap.set(cKey, c);
+        } else if ((!c.name || c.name === c.key) && r.v?.channel) {
+          c.name = r.v.channel;
+        }
+        c.watches++;
+        c.wallSec += s;
+        if (r.w.watchedSec && r.w.wallSec && r.w.wallSec > 0) {
+          c.watchedSec += r.w.watchedSec;
+          c.speedWall += r.w.wallSec;
+        }
+      }
+      if (r.w.from) {
+        let src = srcMap.get(r.w.from);
+        if (!src) {
+          src = { from: r.w.from, watches: 0, wallSec: 0 };
+          srcMap.set(r.w.from, src);
+        }
+        src.watches++;
+        src.wallSec += s;
+      }
+      const d = r.day ?? dayKey(r.w.start);
+      let dg = dayMap.get(d);
+      if (!dg) {
+        dg = { wallSec: 0, watches: 0 };
+        dayMap.set(d, dg);
+      }
+      dg.wallSec += s;
+      dg.watches++;
+    }
+    const topChannels = [...chMap.values()].sort((a, b) => b.wallSec - a.wallSec || b.watches - a.watches).slice(0, topLimit).map((c) => ({
+      key: c.key,
+      name: c.name,
+      watches: c.watches,
+      wallSec: c.wallSec,
+      avgSpeed: c.speedWall > 0 ? Math.round(c.watchedSec / c.speedWall * 100) / 100 : null
+    }));
+    const sources = [...srcMap.values()].sort((a, b) => b.watches - a.watches || b.wallSec - a.wallSec);
+    let peakDay = null;
+    for (const [day, dg] of dayMap) {
+      if (!peakDay || dg.wallSec > peakDay.wallSec || dg.wallSec === peakDay.wallSec && dg.watches > peakDay.watches) {
+        peakDay = { day, wallSec: dg.wallSec, watches: dg.watches };
+      }
+    }
+    let streakDays = 0;
+    const cursor = new Date(now);
+    cursor.setHours(12, 0, 0, 0);
+    if (!dayMap.has(dayKey(cursor.getTime()))) {
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    while (dayMap.has(dayKey(cursor.getTime()))) {
+      streakDays++;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    return { topChannels, sources, peakDay, streakDays };
   }
   function formatSpan(sec) {
     const s = Math.max(0, Math.round(sec));
@@ -490,10 +623,27 @@
 .stat b { display: block; font-size: 15px; color: #38bdf8; }
 .stat span { font-size: 11px; color: #94a3b8; }
 .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-input { flex: 1 1 240px; background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 7px 10px; color: #f8fafc; font: inherit; outline: none; }
+input { flex: 1 1 200px; background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 7px 10px; color: #f8fafc; font: inherit; outline: none; }
 input:focus { border-color: #38bdf8; }
-.chip { background: #1e293b; border: 1px solid #334155; color: #cbd5e1; border-radius: 999px; padding: 5px 11px; cursor: pointer; font: inherit; font-size: 12px; }
+select { background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 6px 8px; color: #e2e8f0; font: inherit; font-size: 12px; cursor: pointer; }
+select:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+.chip { background: #1e293b; border: 1px solid #334155; color: #cbd5e1; border-radius: 999px; padding: 4px 10px; cursor: pointer; font: inherit; font-size: 11.5px; }
 .chip.on { background: #0369a1; border-color: #38bdf8; color: #f8fafc; }
+.chip.chan { background: #1e3a5f; border-color: #38bdf8; color: #e0f2fe; }
+.summary { font-size: 11.5px; color: #94a3b8; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+details.breakdown { background: #0b1220; border: 1px solid #1e293b; border-radius: 10px; padding: 6px 10px; }
+details.breakdown summary { cursor: pointer; font-size: 12px; font-weight: 600; color: #cbd5e1; user-select: none; }
+details.breakdown summary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; border-radius: 4px; }
+.bd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; padding-top: 8px; }
+.bd-box h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #94a3b8; }
+.bd-row { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
+.bd-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e2e8f0; background: none; border: 0; padding: 0; font: inherit; text-align: left; cursor: pointer; }
+.bd-name:hover { color: #38bdf8; }
+.bd-val { color: #94a3b8; font-size: 11px; white-space: nowrap; }
+.bd-bar { width: 54px; height: 5px; background: #1e293b; border-radius: 999px; overflow: hidden; flex: none; }
+.bd-bar i { display: block; height: 100%; background: #38bdf8; }
+.bd-kpi { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #cbd5e1; }
+.bd-kpi b { color: #38bdf8; }
 .list { flex: 1; overflow-y: auto; padding: 4px 16px 16px; }
 .day { position: sticky; top: 0; background: #0f172a; padding: 10px 0 6px; font-weight: 700; color: #f8fafc; display: flex; justify-content: space-between; border-bottom: 1px solid #1e293b; z-index: 1; }
 .day span { color: #94a3b8; font-weight: 500; font-size: 12px; }
@@ -502,6 +652,8 @@ input:focus { border-color: #38bdf8; }
 .info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
 a.t { color: #f8fafc; font-weight: 600; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.t:hover { color: #38bdf8; }
+button.ch { background: none; border: 0; padding: 0; font: inherit; color: #94a3b8; font-size: 12px; text-align: left; cursor: pointer; align-self: flex-start; }
+button.ch:hover { color: #38bdf8; }
 .ch { color: #94a3b8; font-size: 12px; }
 .meta { color: #94a3b8; font-size: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
 .tag { background: #1e293b; border-radius: 4px; padding: 0 6px; font-size: 11px; color: #cbd5e1; }
@@ -510,7 +662,7 @@ a.t:hover { color: #38bdf8; }
 .foot { padding: 10px 16px; border-top: 1px solid #1e293b; display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .btn { background: #1e293b; border: 1px solid #334155; color: #e2e8f0; border-radius: 8px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 12px; }
 .btn:hover { border-color: #38bdf8; }
-.btn:focus-visible, .chip:focus-visible, .close:focus-visible, a.t:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+.btn:focus-visible, .chip:focus-visible, .close:focus-visible, a.t:focus-visible, button.ch:focus-visible, .bd-name:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
 .empty, .more { color: #94a3b8; text-align: center; padding: 24px 0; }
 `;
   var host = null;
@@ -544,13 +696,35 @@ a.t:hover { color: #38bdf8; }
     root.appendChild(style);
     const list = el("div", { class: "list" }, [el("div", { class: "empty", text: "Loading your history…" })]);
     const stats = el("div", { class: "stats" });
+    const summaryEl = el("div", { class: "summary" });
+    const breakdownBody = el("div", { class: "bd-grid" });
+    const breakdownEl = el("details", { class: "breakdown" }, [
+      el("summary", { text: "\uD83D\uDCCA Stats breakdown (top channels, sources & streak)" }),
+      breakdownBody
+    ]);
     const search = el("input", { type: "search", placeholder: "Search titles and channels" });
+    const rangeSel = el("select", { "aria-label": "Date range" }, [
+      el("option", { value: "all", text: "All time" }),
+      el("option", { value: "today", text: "Today" }),
+      el("option", { value: "7d", text: "Last 7 days" }),
+      el("option", { value: "30d", text: "Last 30 days" }),
+      el("option", { value: "90d", text: "Last 90 days" })
+    ]);
+    const sortSel = el("select", { "aria-label": "Sort order" }, [
+      el("option", { value: "newest", text: "Newest" }),
+      el("option", { value: "oldest", text: "Oldest" }),
+      el("option", { value: "wall", text: "Most watched" }),
+      el("option", { value: "speed", text: "Highest speed" })
+    ]);
     const chips = el("div", { class: "controls" });
     const panel = el("div", { class: "panel", role: "dialog", "aria-label": "Watch history", tabindex: "-1" }, [
       el("div", { class: "head" }, [
         el("div", { class: "title" }, [el("span", { text: "\uD83D\uDCDC Watch History" }), el("button", { class: "close", title: "Close (Esc)", text: "✕", onclick: closeHistoryPanel })]),
         stats,
-        el("div", { class: "controls" }, [search, chips])
+        breakdownEl,
+        el("div", { class: "controls" }, [search, rangeSel, sortSel]),
+        chips,
+        summaryEl
       ]),
       list,
       el("div", { class: "foot" }, [
@@ -570,7 +744,7 @@ a.t:hover { color: #38bdf8; }
     });
     panel.addEventListener("mousedown", (e) => {
       const t = e.target;
-      if (!t.closest("input, button, a"))
+      if (!t.closest("input, select, button, a, summary"))
         setTimeout(() => panel.focus({ preventScroll: true }), 0);
     });
     root.appendChild(backdrop);
@@ -581,28 +755,100 @@ a.t:hover { color: #38bdf8; }
       return;
     const byId = new Map(videos.map((v) => [v.id, v]));
     const rows = watches.map((w) => ({ w, v: byId.get(w.videoId) ?? null, day: dayKey(w.start) })).sort((a, b) => b.w.start - a.w.start);
-    const t = historyTotals(rows, Date.now());
+    const now = Date.now();
+    const t = historyTotals(rows, now);
     const stat = (value, label) => el("div", { class: "stat" }, [el("b", { text: value }), el("span", { text: label })]);
-    stats.append(stat(formatSpan(t.today), "today"), stat(formatSpan(t.week), "last 7 days"), stat(formatSpan(t.all), "all recorded"), stat(t.watches.toLocaleString(), "watches"), stat(t.videos.toLocaleString(), "videos"), stat(t.channels.toLocaleString(), "channels"));
+    stats.append(stat(formatSpan(t.today), "today"), stat(formatSpan(t.week), "last 7 days"), stat(formatSpan(t.month), "last 30 days"), stat(formatSpan(t.all), "all recorded"), stat(t.avgSpeed ? `${t.avgSpeed.toFixed(2)}×` : "—", "avg speed"), stat(t.watches.toLocaleString(), "watches"), stat(t.videos.toLocaleString(), "videos"), stat(t.channels.toLocaleString(), "channels"));
     let kind = "all";
-    const KINDS = [["all", "All"], ["videos", "Videos"], ["shorts", "Shorts"], ["takeout", "From Takeout"]];
+    let range = "all";
+    let sort = "newest";
+    let channelFilter = null;
+    let channelFilterLabel = "";
+    const setChannelFilter = (key, label = "") => {
+      channelFilter = key;
+      channelFilterLabel = label || key || "";
+      drawChips();
+      redraw();
+    };
+    const drawBreakdown = (sourceRows) => {
+      const bd = historyBreakdown(sourceRows, now, 10);
+      const maxCh = Math.max(1, ...bd.topChannels.map((c) => c.wallSec || c.watches));
+      const maxSrc = Math.max(1, ...bd.sources.map((s) => s.watches));
+      const chBox = el("div", { class: "bd-box" }, [
+        el("h4", { text: "Top channels" }),
+        ...bd.topChannels.length ? bd.topChannels.map((c) => {
+          const metric = c.wallSec > 0 ? c.wallSec : c.watches;
+          const val = c.wallSec > 0 ? `${formatSpan(c.wallSec)}${c.avgSpeed ? ` · ${c.avgSpeed.toFixed(1)}×` : ""}` : `${c.watches} ${c.watches === 1 ? "watch" : "watches"}`;
+          return el("div", { class: "bd-row" }, [
+            el("button", {
+              class: "bd-name",
+              text: c.name,
+              title: `Filter by ${c.name}`,
+              onclick: () => setChannelFilter(c.key, c.name)
+            }),
+            el("div", { class: "bd-bar" }, [el("i", { style: { width: `${Math.max(4, metric / maxCh * 100).toFixed(0)}%` } })]),
+            el("span", { class: "bd-val", text: val })
+          ]);
+        }) : [el("div", { class: "bd-val", text: "No channel data yet." })]
+      ]);
+      const srcBox = el("div", { class: "bd-box" }, [
+        el("h4", { text: "Where watches came from" }),
+        ...bd.sources.length ? bd.sources.slice(0, 8).map((s) => el("div", { class: "bd-row" }, [
+          el("span", { class: "bd-name", text: FROM_LABELS[s.from] || s.from }),
+          el("div", { class: "bd-bar" }, [el("i", { style: { width: `${Math.max(4, s.watches / maxSrc * 100).toFixed(0)}%` } })]),
+          el("span", { class: "bd-val", text: `${s.watches}${s.wallSec > 0 ? ` · ${formatSpan(s.wallSec)}` : ""}` })
+        ])) : [el("div", { class: "bd-val", text: "No navigation source data yet." })]
+      ]);
+      const kpiBox = el("div", { class: "bd-box" }, [
+        el("h4", { text: "Activity" }),
+        el("div", { class: "bd-kpi" }, [
+          el("span", {}, ["Streak: ", el("b", { text: `${bd.streakDays} ${bd.streakDays === 1 ? "day" : "days"}` })]),
+          bd.peakDay ? el("span", {}, ["Peak day: ", el("b", { text: `${bd.peakDay.day}` }), ` (${bd.peakDay.wallSec > 0 ? formatSpan(bd.peakDay.wallSec) : `${bd.peakDay.watches} watches`})`]) : null
+        ])
+      ]);
+      breakdownBody.replaceChildren(chBox, srcBox, kpiBox);
+    };
+    const KINDS = [
+      ["all", "All"],
+      ["videos", "Videos"],
+      ["shorts", "Shorts"],
+      ["gatkam", "GatKam"],
+      ["takeout", "Takeout"],
+      ["finished", "Finished"],
+      ["rewatched", "Rewatched"],
+      ["looped", "Looped"]
+    ];
     const drawChips = () => {
-      chips.replaceChildren(...KINDS.map(([k, label]) => el("button", { class: `chip ${k === kind ? "on" : ""}`, text: label, onclick: () => {
-        kind = k;
-        drawChips();
-        redraw();
-      } })));
+      const items = KINDS.map(([k, label]) => el("button", {
+        class: `chip ${k === kind ? "on" : ""}`,
+        text: label,
+        onclick: () => {
+          kind = k;
+          drawChips();
+          redraw();
+        }
+      }));
+      if (channelFilter) {
+        items.push(el("button", {
+          class: "chip chan",
+          text: `Channel: ${channelFilterLabel} ✕`,
+          title: "Clear channel filter",
+          onclick: () => setChannelFilter(null)
+        }));
+      }
+      chips.replaceChildren(...items);
     };
     let flat = [];
     let shown = 0;
     let lastDay = "";
-    const todayKey = dayKey(Date.now());
-    const yesterdayKey = dayKey(Date.now() - 86400000);
+    const todayKey = dayKey(now);
+    const yesterdayKey = dayKey(now - 86400000);
     const dayTotals = new Map;
     const rowEl = (r) => {
       const { w, v } = r;
       const href = `https://www.youtube.com/watch?v=${w.videoId}`;
-      const when = new Date(w.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      const d = new Date(w.start);
+      const when = sort === "wall" || sort === "speed" ? d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       const meta = [el("span", { text: when })];
       if (w.wallSec)
         meta.push(el("span", { text: `${formatSpan(w.wallSec)} watched${w.watchedSec ? ` at ${(w.watchedSec / w.wallSec).toFixed(2)}×` : ""}` }));
@@ -612,15 +858,24 @@ a.t:hover { color: #38bdf8; }
         meta.push(el("span", { class: "tag", text: "Short" }));
       if (w.source === "takeout")
         meta.push(el("span", { class: "tag", text: "Takeout" }));
+      if (isFinishedRow(r))
+        meta.push(el("span", { class: "tag", text: "Finished" }));
       if (w.loops)
         meta.push(el("span", { class: "tag", text: `${w.loops + 1}× looped` }));
       const len = v?.lengthSec || 0;
       const played = len && w.ranges.length ? el("div", { class: "played", title: "The parts you played" }, w.ranges.map(([a, b]) => el("i", { style: { left: `${(a / len * 100).toFixed(2)}%`, width: `${Math.max(0.5, (b - a) / len * 100).toFixed(2)}%` } }))) : null;
+      const chKey = rowChannelKey(r);
+      const chEl = v?.channel ? el("button", {
+        class: "ch",
+        text: v.channel,
+        title: `Filter by ${v.channel}`,
+        onclick: () => setChannelFilter(chKey || v.channel, v.channel)
+      }) : el("div", { class: "ch", text: "" });
       return el("div", { class: "row" }, [
         el("img", { class: "thumb", src: `https://i.ytimg.com/vi/${w.videoId}/mqdefault.jpg`, loading: "lazy", alt: "" }),
         el("div", { class: "info" }, [
           el("a", { class: "t", href, text: v?.title || w.videoId, title: v?.title || w.videoId }),
-          el("div", { class: "ch", text: v?.channel || "" }),
+          chEl,
           el("div", { class: "meta" }, meta),
           played
         ])
@@ -631,13 +886,16 @@ a.t:hover { color: #38bdf8; }
     const drawMore = () => {
       const end = Math.min(flat.length, shown + PAGE);
       const frag = document.createDocumentFragment();
+      const groupByDays = sort === "newest" || sort === "oldest";
       for (let i = shown;i < end; i++) {
         const r = flat[i];
-        const day = r.day ?? dayKey(r.w.start);
-        if (day !== lastDay) {
-          lastDay = day;
-          const total = dayTotals.get(day) || 0;
-          frag.appendChild(el("div", { class: "day" }, [el("div", { text: dayLabel(day) }), el("span", { text: total ? `${formatSpan(total)} watched` : "" })]));
+        if (groupByDays) {
+          const day = r.day ?? dayKey(r.w.start);
+          if (day !== lastDay) {
+            lastDay = day;
+            const total = dayTotals.get(day) || 0;
+            frag.appendChild(el("div", { class: "day" }, [el("div", { text: dayLabel(day) }), el("span", { text: total ? `${formatSpan(total)} watched` : "" })]));
+          }
         }
         frag.appendChild(rowEl(r));
       }
@@ -646,10 +904,42 @@ a.t:hover { color: #38bdf8; }
       list.insertBefore(frag, more);
     };
     const redraw = () => {
-      flat = filterRows(rows, search.value, kind);
+      flat = filterPanelRows(rows, { query: search.value, kind, range, channel: channelFilter, sort, now });
+      const ft = historyTotals(flat, now);
+      const isFiltered = !!(search.value.trim() || kind !== "all" || range !== "all" || channelFilter);
+      if (isFiltered) {
+        const parts = [
+          `${flat.length.toLocaleString()} ${flat.length === 1 ? "watch" : "watches"}`,
+          `${ft.videos.toLocaleString()} ${ft.videos === 1 ? "video" : "videos"}`
+        ];
+        if (ft.all > 0)
+          parts.push(`${formatSpan(ft.all)} watched`);
+        if (ft.avgSpeed)
+          parts.push(`${ft.avgSpeed.toFixed(2)}× avg`);
+        summaryEl.replaceChildren(el("span", { text: `Filtered: ${parts.join(" · ")}` }), el("button", {
+          class: "chip",
+          text: "Reset filters",
+          onclick: () => {
+            search.value = "";
+            kind = "all";
+            range = "all";
+            channelFilter = null;
+            channelFilterLabel = "";
+            rangeSel.value = "all";
+            drawChips();
+            redraw();
+          }
+        }));
+      } else {
+        summaryEl.replaceChildren();
+      }
+      if (breakdownEl.open)
+        drawBreakdown(flat);
       dayTotals.clear();
-      for (const g of groupByDay(flat))
-        dayTotals.set(g.day, g.wallSec);
+      if (sort === "newest" || sort === "oldest") {
+        for (const g of groupByDay(flat))
+          dayTotals.set(g.day, g.wallSec);
+      }
       shown = 0;
       lastDay = "";
       list.replaceChildren(more);
@@ -660,6 +950,18 @@ a.t:hover { color: #38bdf8; }
       drawMore();
       list.scrollTop = 0;
     };
+    breakdownEl.addEventListener("toggle", () => {
+      if (breakdownEl.open)
+        drawBreakdown(flat);
+    });
+    rangeSel.addEventListener("change", () => {
+      range = rangeSel.value;
+      redraw();
+    });
+    sortSel.addEventListener("change", () => {
+      sort = sortSel.value;
+      redraw();
+    });
     list.addEventListener("scroll", () => {
       if (shown < flat.length && list.scrollTop + list.clientHeight > list.scrollHeight - 600)
         drawMore();
@@ -1084,12 +1386,15 @@ a.t:hover { color: #38bdf8; }
         }
       })
     };
-    const open = () => {
-      cap.tracker?.flush(Date.now());
+    const open = async () => {
+      if (!isHistoryPanelOpen())
+        await cap.tracker?.flush(Date.now());
       toggleHistoryPanel(cap.store, actions);
     };
     document.addEventListener("keydown", (e) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.code !== "KeyH" || isTypingTarget(e))
+        return;
+      if (document.querySelector(".gatkam-key-btn.listening"))
         return;
       e.preventDefault();
       open();

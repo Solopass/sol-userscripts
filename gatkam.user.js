@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Alchemy Ultra - v7.8 Modular-Unified Edition
 // @namespace    http://tampermonkey.net/
-// @version      8.3.0-gatkam
+// @version      8.4.0-gatkam
 // @description  GatKam Next-gen YouTube Studio Suite with Unified Camera Engine, Viewfinder PTZ Physics, Autopilot, Live Telemetry Inspector, and Unclamped High-Speed Playback.
 // @author       Solopass
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/gatkam.user.js
@@ -2242,7 +2242,7 @@
   }
 
   // src/playback/flightrec.ts
-  var BUILD_STAMP = "9013037e4f";
+  var BUILD_STAMP = "5f449ab660";
   var LOGGER_URL = "http://127.0.0.1:7917/gatkam/log";
   var QUEUE_KEY = "gatkam_flightrec_queue";
   var MAX_QUEUE = 50;
@@ -5702,7 +5702,7 @@
     const entryWatches = Math.max(0, entry?.watchCount || 0);
     const histWatches = Math.max(0, hist?.watches || 0);
     const completed = Math.max(entry?.completedCount || 0, hist?.completedCount || 0);
-    const effectiveHistWatches = hist ? hist.gatkamWatches + hist.takeoutWatches * 0.5 : 0;
+    const effectiveHistWatches = hist ? hist.longWatches + hist.shortWatches * 0.5 + hist.takeoutWatches * 0.5 : 0;
     const baseWatches = Math.max(entryWatches, effectiveHistWatches);
     const effectiveWatches = baseWatches + Math.min(completed * 0.25, baseWatches * 0.25 + 2);
     const watchPts = effectiveWatches > 0 ? Math.min(MAX_WATCH_PTS, MAX_WATCH_PTS * Math.log1p(effectiveWatches) / Math.log1p(40)) : 0;
@@ -5724,8 +5724,9 @@
       recency: Math.round(recencyPts * 10) / 10,
       speed: speedPts
     };
+    const avgSpeed = hist && hist.wallSec >= 10 && hist.watchedSec > 0 ? Math.round(hist.watchedSec / hist.wallSec * 100) / 100 : null;
     if (entry?.manualTier && VALID_TIERS.has(entry.manualTier)) {
-      return { score, tier: entry.manualTier, manual: true, breakdown };
+      return { score, tier: entry.manualTier, manual: true, breakdown, avgSpeed };
     }
     let tier = "uncommon";
     if (score >= TIER_THRESHOLDS.mythic)
@@ -5736,7 +5737,7 @@
       tier = "epic";
     else if (score >= TIER_THRESHOLDS.rare)
       tier = "rare";
-    return { score, tier, manual: false, breakdown };
+    return { score, tier, manual: false, breakdown, avgSpeed };
   }
   var rangesCovered = (ranges) => ranges ? ranges.reduce((s, r) => s + Math.max(0, r[1] - r[0]), 0) : 0;
   function aggregateHistoryByChannel(watches, videos, now = Date.now()) {
@@ -5746,22 +5747,31 @@
     const byId = new Map;
     const byName = new Map;
     const watchedVideos = new Map;
+    const uniqueSets = new WeakMap;
+    const makeStats = (channelId, channelName) => {
+      const s = {
+        channelId,
+        channelName,
+        watches: 0,
+        gatkamWatches: 0,
+        takeoutWatches: 0,
+        shortWatches: 0,
+        longWatches: 0,
+        uniqueVideos: 0,
+        watchedSec: 0,
+        wallSec: 0,
+        foregroundSec: 0,
+        completedCount: 0,
+        lastWatchedTs: 0
+      };
+      uniqueSets.set(s, new Set);
+      return s;
+    };
     const getOrCreate = (channelId, channelName) => {
       if (channelId) {
         let s = byId.get(channelId);
         if (!s) {
-          s = {
-            channelId,
-            channelName,
-            watches: 0,
-            gatkamWatches: 0,
-            takeoutWatches: 0,
-            watchedSec: 0,
-            wallSec: 0,
-            foregroundSec: 0,
-            completedCount: 0,
-            lastWatchedTs: 0
-          };
+          s = makeStats(channelId, channelName);
           byId.set(channelId, s);
         } else if (!s.channelName && channelName) {
           s.channelName = channelName;
@@ -5774,6 +5784,14 @@
               s.watches += existingByName.watches;
               s.gatkamWatches += existingByName.gatkamWatches;
               s.takeoutWatches += existingByName.takeoutWatches;
+              s.shortWatches += existingByName.shortWatches;
+              s.longWatches += existingByName.longWatches;
+              const sSet = uniqueSets.get(s);
+              const eSet = uniqueSets.get(existingByName);
+              if (eSet)
+                for (const id of eSet)
+                  sSet.add(id);
+              s.uniqueVideos = sSet.size;
               s.watchedSec += existingByName.watchedSec;
               s.wallSec += existingByName.wallSec;
               s.foregroundSec += existingByName.foregroundSec;
@@ -5792,18 +5810,7 @@
         return null;
       let s = byName.get(norm);
       if (!s) {
-        s = {
-          channelId: null,
-          channelName,
-          watches: 0,
-          gatkamWatches: 0,
-          takeoutWatches: 0,
-          watchedSec: 0,
-          wallSec: 0,
-          foregroundSec: 0,
-          completedCount: 0,
-          lastWatchedTs: 0
-        };
+        s = makeStats(null, channelName);
         byName.set(norm, s);
       }
       return s;
@@ -5826,10 +5833,19 @@
       if (!stats)
         continue;
       stats.watches++;
+      if (w.videoId) {
+        const set = uniqueSets.get(stats);
+        set.add(w.videoId);
+        stats.uniqueVideos = set.size;
+      }
       if (w.source === "takeout") {
         stats.takeoutWatches++;
       } else {
         stats.gatkamWatches++;
+        if (v.isShort)
+          stats.shortWatches++;
+        else
+          stats.longWatches++;
         stats.watchedSec += watchedSec;
         stats.wallSec += Math.max(0, w.wallSec || 0);
         stats.foregroundSec += Math.max(0, w.foregroundSec || 0);
@@ -6143,9 +6159,36 @@
       channelRarityDB = {};
     return channelRarityDB;
   }
+  var FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+  var VALID_IMPORT_TIERS = new Set(["mythic", "legendary", "epic", "rare", "uncommon"]);
+  function sanitizeRarityImport(imported) {
+    const clean = {};
+    for (const [k, raw] of Object.entries(imported)) {
+      if (!k || FORBIDDEN_KEYS.has(k) || !raw || typeof raw !== "object" || Array.isArray(raw))
+        continue;
+      const entry = {
+        watchCount: typeof raw.watchCount === "number" && Number.isFinite(raw.watchCount) && raw.watchCount >= 0 ? Math.floor(raw.watchCount) : 0,
+        lastWatchedTs: typeof raw.lastWatchedTs === "number" && Number.isFinite(raw.lastWatchedTs) && raw.lastWatchedTs >= 0 ? raw.lastWatchedTs : 0,
+        manualTier: typeof raw.manualTier === "string" && VALID_IMPORT_TIERS.has(raw.manualTier) ? raw.manualTier : null
+      };
+      if (typeof raw.channelId === "string" && raw.channelId.trim())
+        entry.channelId = raw.channelId.trim();
+      if (typeof raw.watchedSec === "number" && Number.isFinite(raw.watchedSec) && raw.watchedSec >= 0)
+        entry.watchedSec = raw.watchedSec;
+      if (typeof raw.completedCount === "number" && Number.isFinite(raw.completedCount) && raw.completedCount >= 0)
+        entry.completedCount = Math.floor(raw.completedCount);
+      if (typeof raw.lastOpenedTs === "number" && Number.isFinite(raw.lastOpenedTs) && raw.lastOpenedTs >= 0)
+        entry.lastOpenedTs = raw.lastOpenedTs;
+      clean[k] = entry;
+    }
+    return clean;
+  }
   function importChannelRarity(imported) {
+    const clean = sanitizeRarityImport(imported);
+    if (!Object.keys(clean).length)
+      return;
     channelRarityDB = updateStored(RARITY_STORE, channelRarityDB, (db) => {
-      Object.assign(db, imported);
+      Object.assign(db, clean);
     });
   }
   function getChannelHistoryStats(channelName, channelId) {
@@ -6373,7 +6416,8 @@
       recordChannelProgress(vid, progressSecs - flushedSecs, false, false);
       flushedSecs = progressSecs;
     }
-    if (completedVid !== vid && Number.isFinite(v.duration) && v.duration > 0 && (v.currentTime || 0) / v.duration >= 0.85) {
+    const watchedNow = alreadyWatched || hasWatchedEnough(progressSecs, v.duration);
+    if (watchedNow && completedVid !== vid && Number.isFinite(v.duration) && v.duration > 0 && (v.currentTime || 0) / v.duration >= 0.85) {
       completedVid = vid;
       recordChannelProgress(vid, Math.max(0, progressSecs - flushedSecs), false, true);
       flushedSecs = progressSecs;
@@ -10199,6 +10243,8 @@ ${formattedTranscript}
   // src/ui/tabs/feed.ts
   var creatorSearchQuery = "";
   var creatorTierFilter = "all";
+  var creatorSortMode = "score";
+  var creatorRosterLimit = 50;
   var blockDurationDays = 7;
   var newKeywordInput = "";
   function buildFeedPane(renderTabContent) {
@@ -10372,7 +10418,15 @@ ${formattedTranscript}
       const allChans = getKnownRosterChannels();
       rosterTitleEl.textContent = `⭐ Creator Roster & Rarity (${allChans.length})`;
       allPillEl.textContent = `All (${allChans.length})`;
-      const scored = allChans.map((name) => ({ name, res: calculateChannelScore(name, currentDb[name]?.channelId) }));
+      const scored = allChans.map((name) => {
+        const entry = currentDb[name] || { watchCount: 0, lastWatchedTs: 0, manualTier: null };
+        const hist = getChannelHistoryStats(name, entry.channelId);
+        const res = calculateChannelScore(name, entry.channelId);
+        const plays = Math.max(entry.watchCount || 0, hist?.watches || 0);
+        const sec = Math.max(entry.watchedSec || 0, hist?.watchedSec || 0);
+        const lastTs = Math.max(entry.lastWatchedTs || 0, hist?.lastWatchedTs || 0);
+        return { name, entry, hist, res, plays, sec, lastTs };
+      });
       const filtered = scored.filter(({ name, res }) => {
         if (creatorSearchQuery && !name.toLowerCase().includes(creatorSearchQuery.toLowerCase()))
           return false;
@@ -10382,6 +10436,14 @@ ${formattedTranscript}
           return res.manual;
         return res.tier === creatorTierFilter;
       }).sort((a, b) => {
+        if (creatorSortMode === "watches")
+          return b.plays - a.plays || b.res.score - a.res.score;
+        if (creatorSortMode === "time")
+          return b.sec - a.sec || b.res.score - a.res.score;
+        if (creatorSortMode === "recent")
+          return b.lastTs - a.lastTs || b.res.score - a.res.score;
+        if (creatorSortMode === "name")
+          return a.name.localeCompare(b.name);
         if (a.res.manual !== b.res.manual)
           return a.res.manual ? -1 : 1;
         if (a.res.manual && b.res.manual) {
@@ -10399,21 +10461,34 @@ ${formattedTranscript}
           text: allChans.length === 0 ? "No creator history recorded yet. Watch YouTube videos to populate your Roster!" : "No creators matching filter."
         }));
       } else {
-        filtered.slice(0, 50).forEach(({ name: chan, res }) => {
-          const entry = currentDb[chan] || { watchCount: 0, lastWatchedTs: 0, manualTier: null };
-          const hist = getChannelHistoryStats(chan, entry.channelId);
+        filtered.slice(0, creatorRosterLimit).forEach(({ name: chan, entry, hist, res, plays, sec }) => {
           const tierInfo = RARITY_TIERS[res.tier] || RARITY_TIERS.uncommon;
-          const plays = Math.max(entry.watchCount || 0, hist?.watches || 0);
-          const sec = Math.max(entry.watchedSec || 0, hist?.watchedSec || 0);
           const b = res.breakdown;
-          const tip = `Score ${res.score}/100 (${b.watches} watches, ${b.time} time, ${b.recency} recency${b.speed ? `, ${b.speed} speed` : ""})`;
+          const tipParts = [`${b.watches} watches`, `${b.time} time`, `${b.recency} recency`];
+          if (b.speed)
+            tipParts.push(`${b.speed} speed`);
+          if (hist?.uniqueVideos)
+            tipParts.push(`${hist.uniqueVideos} unique videos`);
+          if (hist?.shortWatches)
+            tipParts.push(`${hist.shortWatches} Shorts`);
+          const tip = `Score ${res.score}/100 (${tipParts.join(", ")})`;
           const metaParts = [`${res.score} pts`, `${plays} ${plays === 1 ? "watch" : "watches"}`];
+          if (hist && hist.uniqueVideos > 0 && hist.uniqueVideos !== plays)
+            metaParts.push(`${hist.uniqueVideos} vids`);
           if (sec >= 30)
             metaParts.push(formatWatchTime(sec));
+          if (res.avgSpeed)
+            metaParts.push(`${res.avgSpeed.toFixed(1)}×`);
+          const scoreBar = el("div", { class: "gatkam-score-bar", title: tip }, [
+            el("i", { style: { width: `${Math.min(100, b.watches)}%`, background: "#38bdf8" } }),
+            el("i", { style: { width: `${Math.min(100, b.time)}%`, background: "#22c55e" } }),
+            el("i", { style: { width: `${Math.min(100, b.recency)}%`, background: "#a855f7" } }),
+            b.speed ? el("i", { style: { width: `${Math.min(100, b.speed)}%`, background: "#f59e0b" } }) : null
+          ]);
           const row = el("div", { class: "gatkam-roster-item", title: tip }, [
             el("div", { class: "gatkam-roster-info" }, [
               el("span", { class: "gatkam-roster-name", text: chan }),
-              el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, [
+              el("div", { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" } }, [
                 el("span", {
                   class: `gatkam-roster-tier tier-${res.tier}`,
                   text: `${tierInfo.label}${res.manual ? " (PIN)" : ""}`
@@ -10422,7 +10497,8 @@ ${formattedTranscript}
                   style: { fontSize: "10.5px", color: "#94a3b8" },
                   text: `· ${metaParts.join(" · ")}`
                 })
-              ])
+              ]),
+              scoreBar
             ]),
             el("button", {
               class: `gatkam-roster-cycle-btn tier-${res.tier}`,
@@ -10436,6 +10512,18 @@ ${formattedTranscript}
           ]);
           rosterListEl.appendChild(row);
         });
+        if (filtered.length > creatorRosterLimit) {
+          const remaining = filtered.length - creatorRosterLimit;
+          rosterListEl.appendChild(el("button", {
+            class: "gatkam-action-btn",
+            style: { width: "100%", marginTop: "4px" },
+            text: `Show more (${remaining} left)`,
+            onclick: () => {
+              creatorRosterLimit += 50;
+              renderRosterRows();
+            }
+          }));
+        }
       }
     };
     const searchInput = el("input", {
@@ -10444,9 +10532,25 @@ ${formattedTranscript}
       value: creatorSearchQuery,
       oninput: (e) => {
         creatorSearchQuery = e.target.value;
+        creatorRosterLimit = 50;
         renderRosterRows();
       }
     });
+    const sortSelect = el("select", {
+      class: "gatkam-roster-sort",
+      "aria-label": "Sort creators",
+      onchange: (e) => {
+        creatorSortMode = e.target.value;
+        renderRosterRows();
+      }
+    }, [
+      el("option", { value: "score", text: "Sort: Score" }),
+      el("option", { value: "watches", text: "Sort: Watches" }),
+      el("option", { value: "time", text: "Sort: Watch Time" }),
+      el("option", { value: "recent", text: "Sort: Recent" }),
+      el("option", { value: "name", text: "Sort: A–Z" })
+    ]);
+    sortSelect.value = creatorSortMode;
     const filterPills = el("div", { class: "gatkam-roster-filter-pills" }, [
       allPillEl,
       el("button", {
@@ -10454,6 +10558,7 @@ ${formattedTranscript}
         text: "⭐ Mythic",
         onclick: () => {
           creatorTierFilter = "mythic";
+          creatorRosterLimit = 50;
           renderTabContent();
         }
       }),
@@ -10462,6 +10567,7 @@ ${formattedTranscript}
         text: "★ Legendary",
         onclick: () => {
           creatorTierFilter = "legendary";
+          creatorRosterLimit = 50;
           renderTabContent();
         }
       }),
@@ -10470,6 +10576,25 @@ ${formattedTranscript}
         text: "✦ Epic",
         onclick: () => {
           creatorTierFilter = "epic";
+          creatorRosterLimit = 50;
+          renderTabContent();
+        }
+      }),
+      el("button", {
+        class: `gatkam-roster-pill rare ${creatorTierFilter === "rare" ? "active" : ""}`,
+        text: "◆ Rare",
+        onclick: () => {
+          creatorTierFilter = "rare";
+          creatorRosterLimit = 50;
+          renderTabContent();
+        }
+      }),
+      el("button", {
+        class: `gatkam-roster-pill uncommon ${creatorTierFilter === "uncommon" ? "active" : ""}`,
+        text: "● Uncommon",
+        onclick: () => {
+          creatorTierFilter = "uncommon";
+          creatorRosterLimit = 50;
           renderTabContent();
         }
       }),
@@ -10478,6 +10603,7 @@ ${formattedTranscript}
         text: "\uD83D\uDCCC Pinned",
         onclick: () => {
           creatorTierFilter = "pinned";
+          creatorRosterLimit = 50;
           renderTabContent();
         }
       })
@@ -10544,7 +10670,7 @@ ${formattedTranscript}
     const rosterCard = el("div", { class: "gatkam-split-card" }, [
       el("div", { class: "gatkam-split-header" }, [
         rosterTitleEl,
-        el("span", { class: "gatkam-active-badge active", text: "Smart Scoring" })
+        sortSelect
       ]),
       searchInput,
       filterPills,
@@ -11509,6 +11635,27 @@ ${formattedTranscript}
         .gatkam-roster-pill.mythic.active { border-color: #ffe600; color: #ffe600; background: rgba(255, 230, 0, 0.15); }
         .gatkam-roster-pill.legendary.active { border-color: #f97316; color: #f97316; background: rgba(249, 115, 22, 0.15); }
         .gatkam-roster-pill.epic.active { border-color: #a855f7; color: #c084fc; background: rgba(168, 85, 247, 0.15); }
+        .gatkam-roster-pill.rare.active { border-color: #00d2ff; color: #00d2ff; background: rgba(0, 210, 255, 0.15); }
+        .gatkam-roster-pill.uncommon.active { border-color: #22c55e; color: #22c55e; background: rgba(34, 197, 94, 0.15); }
+        .gatkam-roster-sort {
+            background: rgba(15, 23, 42, 0.85);
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            color: #e2e8f0;
+            border-radius: 6px;
+            padding: 3px 6px;
+            font-size: 11px;
+            cursor: pointer;
+        }
+        .gatkam-score-bar {
+            display: flex;
+            height: 3px;
+            width: 110px;
+            background: rgba(148, 163, 184, 0.15);
+            border-radius: 999px;
+            overflow: hidden;
+            margin-top: 3px;
+        }
+        .gatkam-score-bar i { display: block; height: 100%; }
 
         .gatkam-roster-list {
             display: flex;
