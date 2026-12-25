@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      2.8.2
+// @version      2.8.3
 // @description  Local-first K-pop outfit rater for YouTube watch and live pages: capture portraits, crop, rate, annotate, and export summary cards.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '2.8.2'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '2.8.3'; // Shown in the panel; keep in step with @version
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
   const DB_VERSION = 1;
@@ -4230,6 +4230,7 @@
   let navRetryTimer = null;
   const undoStack = [];
   const scrollByView = new Map(); // Scroll position per tab, with the cropper as its own view
+  let sessionSplitScroll = [0, 0];
   let renderedView = '';
   const thumbUrlCache = new Map();
   let confirmActionKey = '';
@@ -4537,6 +4538,7 @@
     updateUndoButton();
     clearThumbCache();
     scrollByView.clear();
+    sessionSplitScroll = [0, 0];
     renderedView = '';
     const token = ++loadToken;
     session = null;
@@ -6458,7 +6460,12 @@
       .in-popout .split.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
       .in-popout .split.export-split { grid-template-columns: minmax(320px, 440px) minmax(0, 1fr); }
       .in-popout .split-col.sticky { position: sticky; top: 0; }
-      .in-popout .staging-strip { flex-wrap: wrap; overflow-x: hidden; max-height: 290px; overflow-y: auto; }
+      .in-popout .staging-strip { flex-wrap: wrap; overflow-x: hidden; max-height: 290px; overflow-y: auto; overscroll-behavior: contain; }
+      /* First tab (Session): two independent scroll panels instead of scrolling both at once */
+      .in-popout .body:has(> .session-split:first-child) { overflow-y: hidden; }
+      .in-popout .body:has(> .session-split:first-child) > .split.session-split { flex: 1; min-height: 0; align-items: stretch; }
+      .in-popout .body:has(> .session-split:first-child) > .split.session-split > .split-col { position: static; min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; scrollbar-width: thin; }
+      .in-popout .body:has(> .session-split:first-child) > .split.session-split .staging-strip { max-height: none; overflow-y: visible; overscroll-behavior: auto; }
       .in-popout .rate-layout {
         display: grid;
         grid-template-columns: minmax(280px, 5fr) minmax(300px, 6fr);
@@ -6587,7 +6594,7 @@
     .drawer.look .stat-row-btn.active { background: var(--k-btn); border-color: var(--k-edge); }
     .drawer.look :is(button, input, select, textarea, summary, .stage-item):focus-visible { outline: 2px solid var(--k-ink); outline-offset: 2px; }
     .drawer.look .drop-over { outline-color: var(--k-accent); }
-    .drawer.look :is(.body, .staging-strip, .status-log, .tag-dropdown-menu, .rate-members) { scrollbar-color: var(--k-edge) transparent; }
+    .drawer.look :is(.body, .split-col, .staging-strip, .status-log, .tag-dropdown-menu, .rate-members) { scrollbar-color: var(--k-edge) transparent; }
     .drawer.look :is(.member-card, .member-card:hover) { border-left-width: 1px; border-color: var(--k-line); }
 
     /* Lookbook: hairlines and big serif lettering instead of boxes */
@@ -7544,7 +7551,7 @@
       return;
     }
 
-    const [sideCol, mainCol] = addSplit();
+    const [sideCol, mainCol] = addSplit('session-split');
     sideCol.classList.add('sticky');
     if (pendingBurst()) sideCol.appendChild(renderBurstCard(pendingBurst()));
 
@@ -11490,6 +11497,10 @@
     if (activeTab === 'session') view = cropMemberId ? 'session:crop' : isRating() ? 'session:rate' : 'session';
     const oldStrip = bodyEl.querySelector('.staging-strip');
     const stripAt = oldStrip ? [oldStrip.scrollLeft, oldStrip.scrollTop] : [0, 0];
+    const oldSplitCols = bodyEl.querySelectorAll('.session-split > .split-col');
+    if (renderedView === 'session' && oldSplitCols.length > 0) {
+      sessionSplitScroll = Array.from(oldSplitCols, (c) => c.scrollTop);
+    }
     rememberScroll();
     // The cropper opens at the top, so opening it always starts there
     if (view === 'session:crop' && renderedView !== view) scrollByView.set(view, 0);
@@ -11503,6 +11514,11 @@
     else if (activeTab === 'settings') renderSettingsTab(token);
     const strip = bodyEl.querySelector('.staging-strip');
     if (strip) [strip.scrollLeft, strip.scrollTop] = stripAt;
+    if (view === 'session') {
+      bodyEl.querySelectorAll('.session-split > .split-col').forEach((c, i) => {
+        if (sessionSplitScroll[i] > 0) c.scrollTop = sessionSplitScroll[i];
+      });
+    }
     holdScroll(scrollByView.get(view) || 0);
   }
 
