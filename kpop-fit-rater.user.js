@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      2.10.0
+// @version      2.11.0
 // @description  Local-first K-pop outfit rater for YouTube watch and live pages: capture portraits, crop, rate, annotate, and export summary cards.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,8 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '2.10.0'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '2.11.0'; // Shown in the panel; keep in step with @version
+  const IN_APP = false; // The Fit Rater app is built from this file, with this set to true
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
   const DB_VERSION = 1;
@@ -258,6 +259,7 @@
     maxStaging: 48,
     keepAllCaptures: false,
     burstForMembers: false,
+    autoSend: true, // Only acts while the app's window is open
     ...Object.fromEntries(Object.entries(SETTING_OPTIONS).map(([key, opts]) => [key, opts[0][0]])),
     zipDetails: true,
     videoMessages: true,
@@ -1737,6 +1739,7 @@
     out.maxStaging = clamp(Number(out.maxStaging) || 48, 4, 200);
     out.keepAllCaptures = Boolean(out.keepAllCaptures);
     out.burstForMembers = Boolean(out.burstForMembers);
+    out.autoSend = Boolean(out.autoSend);
     out.zipDetails = Boolean(out.zipDetails);
     out.videoMessages = Boolean(out.videoMessages);
     out.poppedOut = Boolean(out.poppedOut);
@@ -2336,6 +2339,197 @@
       isLight,
     };
   }
+  // =========================================================================
+  // Packages: what this script hands to the Fit Rater app (Pure)
+  // =========================================================================
+  const PACKAGE_FORMAT = 'kfr-package';
+  const PACKAGE_VERSION = 1;
+  const PACKAGE_MAX_BYTES = 100 * 1024 * 1024; // Bigger moves are split into several packages
+
+  // Settings that belong to one computer or to capturing, so they don't travel
+  const LOCAL_SETTINGS = [
+    'schemaVersion', 'poppedOut', 'popoutPlace', 'keepAllCaptures', 'autoDeleteSessions', 'maxSessions', 'autoDownload', 'autoSend',
+  ];
+
+  // The same text for equal values, whatever order their keys were added in
+  function stableText(value) {
+    return JSON.stringify(value, (_, v) =>
+      v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v
+    );
+  }
+
+  function sameValue(a, b) {
+    return stableText(a) === stableText(b);
+  }
+
+  // Every picture a session refers to
+  function sessionFrameIds(s) {
+    const ids = [];
+    for (const m of Object.values((s && s.members) || {})) if (m) ids.push(m.frameId, m.originalFrameId);
+    for (const item of (s && s.staging) || []) if (item) ids.push(item.frameId);
+    return [...new Set(ids.filter(Boolean))];
+  }
+
+  // Splits a send into packages of a manageable size. `frames` are { id, size } to include.
+  // A session comes with its first pictures, and pictures outside any session go last.
+  function planPackages(sessions, frames, maxBytes) {
+    const left = new Map(frames.map((f) => [f.id, f.size || 0]));
+    const plans = [];
+    let plan = null;
+    let bytes = 0;
+    const start = () => {
+      plan = { sessions: [], frameIds: [] };
+      bytes = 0;
+      plans.push(plan);
+    };
+    const addFrame = (id) => {
+      if (!left.has(id)) return;
+      const size = left.get(id);
+      if (plan.frameIds.length > 0 && bytes + size > maxBytes) start();
+      plan.frameIds.push(id);
+      bytes += size;
+      left.delete(id);
+    };
+    start();
+    for (const s of sessions) {
+      if (bytes >= maxBytes) start();
+      plan.sessions.push(s);
+      sessionFrameIds(s).forEach(addFrame);
+    }
+    [...left.keys()].forEach(addFrame);
+    return plans.filter((p) => p.sessions.length > 0 || p.frameIds.length > 0);
+  }
+
+  function checkManifest(raw) {
+    if (!raw || raw.format !== PACKAGE_FORMAT || !Array.isArray(raw.sessions) || !Array.isArray(raw.photos)) {
+      throw new Error('This is not a Fit Rater package.');
+    }
+    if (raw.version > PACKAGE_VERSION) throw new Error('This package comes from a newer version. Reload the app to update it.');
+    return raw;
+  }
+
+  // Reads the uncompressed ZIPs that buildZipHeaders() describes. Returns a Map of name to bytes.
+  function readZip(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let end = bytes.length - 22;
+    while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+    if (end < 0) throw new Error('This ZIP file is damaged or incomplete.');
+    const dec = new TextDecoder();
+    const files = new Map();
+    let at = view.getUint32(end + 16, true);
+    for (let n = view.getUint16(end + 10, true); n > 0; n--) {
+      if (at + 46 > bytes.length || view.getUint32(at, true) !== 0x02014b50) throw new Error('This ZIP file is damaged or incomplete.');
+      const nameLength = view.getUint16(at + 28, true);
+      const name = dec.decode(bytes.subarray(at + 46, at + 46 + nameLength));
+      if (view.getUint16(at + 10, true) !== 0) throw new Error('This ZIP was compressed again by another program. Use the original file.');
+      const local = view.getUint32(at + 42, true);
+      const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+      const data = bytes.subarray(start, start + view.getUint32(at + 20, true));
+      if (crc32(data) !== view.getUint32(at + 16, true)) throw new Error(`"${name}" in this ZIP is damaged.`);
+      files.set(name, data);
+      at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    }
+    return files;
+  }
+
+  // What the script last sent for a session. Comparing with it shows what was changed in the app.
+  function receivedCopy(s, photoIds) {
+    const { groupId, status, pinned, meta, order, members } = s;
+    return JSON.parse(JSON.stringify({ groupId, status, pinned, meta, order, members, photoIds }));
+  }
+
+  const photoPart = ({ frameId = '', originalFrameId = '', crop = null }) => ({ frameId, originalFrameId, crop });
+  const PHOTO_KEYS = ['frameId', 'originalFrameId', 'crop'];
+
+  // Brings a sent session into the app's copy. Anything changed in the app stays as it is, the rest
+  // follows the script, and no picture is ever dropped: one that loses its place goes to staging.
+  function mergeSession(current, incoming) {
+    const theirs = migrateSession(JSON.parse(JSON.stringify(incoming)));
+    const sentIds = sessionFrameIds(theirs);
+    const sentBefore = theirs.received;
+    delete theirs.received;
+    if (!current) return { ...theirs, received: sentBefore || receivedCopy(theirs, sentIds) };
+
+    const out = JSON.parse(JSON.stringify(current));
+    const base = out.received || { meta: {}, order: [], members: {}, photoIds: [] };
+    const pick = (mine, was, sent) => (sameValue(mine, was) ? sent : mine);
+
+    for (const key of ['groupId', 'status', 'pinned']) out[key] = pick(out[key], base[key], theirs[key]);
+    for (const key of Object.keys(theirs.meta)) {
+      if (key !== 'manualFields') out.meta[key] = pick(out.meta[key], base.meta[key], theirs.meta[key]);
+    }
+    out.meta.manualFields = [...new Set([...(out.meta.manualFields || []), ...theirs.meta.manualFields])];
+
+    const replaced = [];
+    for (const [id, sent] of Object.entries(theirs.members)) {
+      const mine = out.members[id];
+      const was = base.members[id];
+      if (!mine) {
+        if (!was) out.members[id] = sent; // Otherwise it was removed in the app
+        continue;
+      }
+      for (const key of Object.keys(sent)) {
+        if (!PHOTO_KEYS.includes(key)) mine[key] = pick(mine[key], was && was[key], sent[key]);
+      }
+      if (was && sameValue(photoPart(mine), photoPart(was)) && !sameValue(photoPart(mine), photoPart(sent))) {
+        replaced.push(mine.frameId, mine.originalFrameId);
+        for (const key of PHOTO_KEYS) {
+          if (sent[key] === undefined) delete mine[key];
+          else mine[key] = sent[key];
+        }
+      }
+    }
+    for (const id of Object.keys(base.members)) {
+      const mine = out.members[id];
+      const used = mine && (mine.frameId || mine.note || typeof mine.score === 'number' || (mine.tags || []).length > 0);
+      if (mine && !theirs.members[id] && !used && sameValue(mine, base.members[id])) delete out.members[id];
+    }
+
+    const order = sameValue(out.order, base.order) ? theirs.order : out.order;
+    out.order = [...new Set([...order, ...out.order, ...theirs.order])].filter((id) => out.members[id]);
+
+    const placed = new Set(Object.values(out.members).flatMap((m) => [m.frameId, m.originalFrameId]));
+    const known = new Set([...base.photoIds, ...sessionFrameIds(out)]);
+    const times = new Map([...out.staging, ...theirs.staging].map((x) => [x.frameId, x.time]));
+    const arrivals = [...sentIds.filter((id) => !known.has(id)), ...replaced.filter(Boolean)];
+    const staged = out.staging.filter((x) => !placed.has(x.frameId));
+    const stagedIds = new Set(staged.map((x) => x.frameId));
+    const added = [...new Set(arrivals)].filter((id) => !placed.has(id) && !stagedIds.has(id));
+    out.staging = [...added.map((frameId) => ({ frameId, time: times.get(frameId) || 0 })), ...staged];
+
+    out.startedByUser = out.startedByUser || theirs.startedByUser;
+    out.received = receivedCopy(theirs, [...new Set([...base.photoIds, ...sentIds])]);
+    return out;
+  }
+
+  // The script owns groups and member names. Spellings linked in the app are kept.
+  function mergeRosters(mine, sent) {
+    const out = JSON.parse(JSON.stringify(mine));
+    const union = (a, b) => [...new Set([...(a || []), ...(b || [])])];
+    for (const group of JSON.parse(JSON.stringify(sent || []))) {
+      if (!group || !group.id || !Array.isArray(group.members)) continue;
+      const own = out.find((g) => g.id === group.id);
+      if (!own) {
+        out.push(group);
+        continue;
+      }
+      own.name = group.name;
+      own.aliases = union(own.aliases, group.aliases);
+      for (const m of group.members) {
+        const match = own.members.find((x) => x.id === m.id) || own.members.find((x) => nameKey(x.name) === nameKey(m.name));
+        if (!match) {
+          own.members.push(m);
+          continue;
+        }
+        const renamed = nameKey(match.name) !== nameKey(m.name);
+        const aliases = union(union(match.aliases, m.aliases), renamed ? [match.name] : []).filter((a) => nameKey(a) !== nameKey(m.name));
+        match.name = m.name;
+        if (aliases.length > 0) match.aliases = aliases;
+      }
+    }
+    return out;
+  }
+
   /* __KFR_CORE_END__ */
 
   // If loaded in a pure test runner (no document/window), export core and stop.
@@ -4848,6 +5042,7 @@
         session.updatedAt = res.session.updatedAt;
         renderStatusBanner();
       }
+      autoSendSoon();
       return { ok: true, conflict: false };
     } catch (err) {
       dirtySave = true;
@@ -5153,7 +5348,7 @@
 
   // Automatic cleanup. While "Keep every capture" is on, nothing is removed.
   async function cleanUpStorage(keepVideoId, protectedFrameIds) {
-    if (settings.keepAllCaptures) return;
+    if (settings.keepAllCaptures || IN_APP) return;
     const pruneRes = await SessionStore.pruneAndCleanOrphans(
       settings.autoDeleteSessions ? settings.maxSessions : Infinity, keepVideoId, protectedFrameIds
     );
@@ -7425,6 +7620,10 @@
   });
 
   function renderPageBar() {
+    if (IN_APP) {
+      renderArrivalBar();
+      return;
+    }
     const show = Boolean(session && pageVideoId && pageVideoId !== videoOf(session.videoId));
     pageBar.classList.toggle('hidden', !show);
     if (!show) return;
@@ -7828,6 +8027,7 @@
   });
 
   function toggleDrawer(force) {
+    if (IN_APP) return; // The app is always open
     const next = typeof force === 'boolean' ? force : !drawerOpen;
     if (isPopoutOpen()) {
       if (next) {
@@ -8106,6 +8306,13 @@
   // --- Tab: Session ---
   function renderSessionTab(token) {
     if (!session) {
+      if (IN_APP) {
+        bodyEl.appendChild(makeEmptyState('No session is open. Pick one in History.', 'Go to History', () => {
+          activeTab = 'sessions';
+          renderActiveTab();
+        }));
+        return;
+      }
       const c = el('div', 'card');
       if (pageVideoId) {
         const meta = readLiveVideoMeta(pageVideoId);
@@ -8178,7 +8385,7 @@
     addOutfitBtn.type = 'button';
     addOutfitBtn.title = 'Rate another outfit from this video, with its own photos and scores';
     addOutfitBtn.addEventListener('click', addOutfit);
-    outfitRow.appendChild(addOutfitBtn);
+    if (!IN_APP) outfitRow.appendChild(addOutfitBtn);
     metaCard.appendChild(outfitRow);
 
     const makeMetaLabel = (labelText, key) => {
@@ -8352,15 +8559,16 @@
     burstBtn.type = 'button';
     burstBtn.title = 'Grab several frames around this moment and pick the best';
     burstBtn.addEventListener('click', handleBurst);
-    stageBtns.appendChild(capBtn);
-    stageBtns.appendChild(burstBtn);
+    if (!IN_APP) stageBtns.append(capBtn, burstBtn);
     stageBtns.appendChild(dlStageBtn);
     stageBtns.appendChild(clrStageBtn);
     stageHdr.appendChild(stageBtns);
     stageCard.appendChild(stageHdr);
 
     if (session.staging.length === 0) {
-      stageCard.appendChild(el('div', 'muted', 'Press Backtick (`) or click Capture to grab a frame here. Click a thumbnail to assign it to a member.'));
+      stageCard.appendChild(el('div', 'muted', IN_APP
+        ? 'Photos without a member land here. Click one to assign it.'
+        : 'Press Backtick (`) or click Capture to grab a frame here. Click a thumbnail to assign it to a member.'));
     } else {
       const strip = el('div', 'staging-strip');
       for (let idx = 0; idx < session.staging.length; idx++) {
@@ -8414,6 +8622,7 @@
     // Dropping a member's picture here sends it back to staging
     makeDropTarget(stageCard, (d) => Boolean(d.fromMember), (d) => unassignMember(d.fromMember));
     sideCol.appendChild(stageCard);
+    if (!IN_APP) sideCol.appendChild(renderSendCard());
 
     // Quick controls: display mode, sort, add member
     const orderedMembers = session.order.map((id) => ({ id, ...session.members[id] })).filter((m) => m.name !== undefined);
@@ -8542,12 +8751,16 @@
         tsChip.style.padding = '1px 6px';
         tsChip.style.fontSize = '11px';
         tsChip.style.display = 'none';
-        tsChip.title = 'Jump YouTube video to this frame';
+        tsChip.title = IN_APP ? 'Open the video at this moment' : 'Jump YouTube video to this frame';
         SessionStore.getFrame(m.frameId).then((rec) => {
           if (token !== renderToken || !rec || !Number.isFinite(rec.time)) return;
           tsChip.textContent = formatTime(rec.time);
           tsChip.style.display = '';
           tsChip.addEventListener('click', () => {
+            if (IN_APP) {
+              window.open(`${watchUrl(rec.videoId)}&t=${Math.floor(rec.time)}s`, '_blank', 'noopener');
+              return;
+            }
             const video = getVideoElement();
             if (!video) return;
             video.currentTime = Math.max(0, rec.time);
@@ -8648,7 +8861,7 @@
       camBtn.type = 'button';
       camBtn.title = i < 9 ? `Capture directly (Shift+${i + 1})` : 'Capture directly';
       camBtn.addEventListener('click', () => handleCaptureToMember(mid));
-      primaryGroup.appendChild(camBtn);
+      if (!IN_APP) primaryGroup.appendChild(camBtn);
 
       if (m.frameId) {
         const cropBtn = el('button', 'btn sm', 'Crop');
@@ -8896,6 +9109,7 @@
 
     const picker = el('div', 'card');
     picker.appendChild(el('strong', '', 'Group Rosters'));
+    if (IN_APP) picker.appendChild(el('div', 'muted', 'Groups and names come from the script with your photos, so rename them there. Members and spellings you add here are kept.'));
     const selRow = el('div', 'row');
     const sel = document.createElement('select');
     sel.style.flex = '1';
@@ -9849,7 +10063,7 @@
     text.appendChild(nameEl);
     wrap.appendChild(text);
     if (!canChooseFolder()) {
-      wrap.appendChild(el('div', 'muted', "This browser can't save to a folder you pick. Chrome and Edge can."));
+      wrap.appendChild(el('div', 'muted', "This browser can't save to a folder you pick. Chrome and Edge can. Brave can after you turn on brave://flags/#file-system-access-api."));
       return wrap;
     }
     const btns = el('div', 'row');
@@ -10026,7 +10240,8 @@
     keepLbl.appendChild(el('strong', '', 'Keep every capture'));
     optCard.appendChild(keepLbl);
     optCard.appendChild(
-      el('div', 'muted', 'New captures stay here until you delete them, even after they leave staging or you replace them. Clearing YouTube site data still removes them.')
+      el('div', 'muted', 'New captures stay here until you delete them, even after they leave staging or you replace them. ' +
+        `Clearing ${IN_APP ? 'this site’s' : 'YouTube site'} data still removes them.`)
     );
     bodyEl.appendChild(optCard);
 
@@ -10419,7 +10634,10 @@
       if (token !== renderToken) return;
       loadingCard.remove();
       const rows = linkSessionNames(all.filter((s) => !isUntouchedSession(s)), rosters);
-      if (historySubTab === 'stats') {
+      if (IN_APP && !rows.length) {
+        subBar.remove();
+        bodyEl.appendChild(renderWelcome());
+      } else if (historySubTab === 'stats') {
         renderHistoryStats(rows, groupNames, token);
       } else if (historySubTab === 'compare') {
         renderHistoryCompare(rows, groupNames, token);
@@ -11981,8 +12199,14 @@
       makeSelect('frameStepFps', 'A frame step is'),
       makeCheckbox('Show messages on the video', settings.videoMessages, (on) => patchSettings({ videoMessages: on }))
     );
+    if (IN_APP) {
+      const lookCard = makeCard('Look', makeGrid(makeSelect('panelLook', 'Look', applyLook), makeSelect('logLevel', 'Messages at the bottom')), handleLbl);
+      leftCol.append(renderSetupsCard(), renderRatingCard(), renderFilesCard(token));
+      rightCol.append(lookCard, renderTagsCard(), renderAppBackupCard(token));
+      return;
+    }
     leftCol.append(renderSetupsCard(), captureCard, renderRatingCard(), renderFilesCard(token), renderSaveCard(grid));
-    rightCol.append(renderWindowCard(token), renderTagsCard());
+    rightCol.append(renderMoveCard(), renderWindowCard(token), renderTagsCard());
 
     // Hotkeys (collapsible disclosure to keep Settings compact)
     const hkDetails = document.createElement('details');
@@ -12244,9 +12468,294 @@
     holdScroll(scrollByView.get(view) || 0);
   }
 
+  // =========================================================================
+  // 17. Packages and the Fit Rater app
+  // =========================================================================
+  const APP_URL = 'https://solopass.github.io/fit-rater-app/';
+  const APP_ORIGIN = new URL(APP_URL).origin;
+  const GM_KEY_SENT = 'kfr_sent_v1';
+  const APP_ANSWER_MS = 20000; // How long the app may take to open
+  const APP_SAVE_MS = 180000; // How long it may take to save one package
+
+  // Builds one package: package.json plus the pictures, as an uncompressed ZIP
+  async function buildPackage({ sessions, frameIds, groups, withSettings }) {
+    const files = [];
+    const blobs = [];
+    const photos = [];
+    const add = async (name, blob, date) => {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      files.push({ name, size: bytes.length, crc: crc32(bytes), date });
+      blobs.push(blob);
+    };
+    for (const id of frameIds) {
+      const frame = await SessionStore.getFrame(id);
+      if (!frame || !(frame.blob instanceof Blob)) continue;
+      const { blob, ...details } = frame;
+      const file = `photos/${id}.${extFromMime(blob.type)}`;
+      await add(file, blob, new Date(frame.createdAt || Date.now()));
+      photos.push({ ...details, file, type: blob.type });
+    }
+    const manifest = {
+      format: PACKAGE_FORMAT,
+      version: PACKAGE_VERSION,
+      madeBy: `${IN_APP ? 'app' : 'script'} ${SCRIPT_VERSION}`,
+      exportedAt: new Date().toISOString(),
+      sessions,
+      rosters: groups,
+      photos,
+    };
+    if (withSettings) {
+      manifest.settings = Object.fromEntries(Object.entries(settings).filter(([key]) => !LOCAL_SETTINGS.includes(key)));
+    }
+    await add('package.json', new Blob([JSON.stringify(manifest)], { type: 'application/json' }), new Date());
+    const { locals, directory } = buildZipHeaders(files);
+    return new Blob([...blobs.flatMap((blob, i) => [locals[i], blob]), directory], { type: 'application/zip' });
+  }
+
+  function groupsOf(sessions) {
+    const ids = new Set(sessions.map((s) => s.groupId));
+    return rosters.filter((r) => ids.has(r.id));
+  }
+
+  // The open session as it is on screen, saved first so nothing recent is left out
+  async function savedOpenSession() {
+    if (!session) throw new Error('No session is open.');
+    if (dirtySave && !(await saveSessionNow(false)).ok) throw new Error('The session could not be saved first.');
+    return JSON.parse(JSON.stringify(session));
+  }
+
+  async function savedSessions() {
+    if (dirtySave && session) await saveSessionNow(false);
+    return (await SessionStore.listSessions()).filter((s) => !isUntouchedSession(s));
+  }
+
+  // Saves packages as files, for opening in the app by hand
+  async function savePackages(sessions, captures, name, everything) {
+    const folder = await openDestination();
+    const plans = planPackages(sessions, captures, PACKAGE_MAX_BYTES);
+    let where = DOWNLOADS;
+    for (const [i, plan] of plans.entries()) {
+      const zip = await buildPackage({
+        ...plan,
+        groups: everything ? rosters : groupsOf(plan.sessions),
+        withSettings: Boolean(everything) && i === 0,
+      });
+      const part = plans.length > 1 ? `_part-${i + 1}-of-${plans.length}` : '';
+      where = await saveFile(folder, zip, `${sanitizeFilename(name)}${part}.zip`);
+    }
+    return { files: plans.length, where };
+  }
+
+  async function saveOpenSessionPackage() {
+    const s = await savedOpenSession();
+    const roster = getRosterById(s.groupId);
+    const ids = new Set(sessionFrameIds(s));
+    const captures = (await SessionStore.listCaptures()).filter((f) => ids.has(f.id));
+    const name = ['fit-rater', roster && roster.name, s.meta.song, outfitLabel(s), s.meta.date || today()].filter(Boolean).join('_');
+    const { where } = await savePackages([s], captures, name, false);
+    logStatus(`Package saved to ${where}. Open it in the Fit Rater app.`, 'ok');
+  }
+
+  async function saveEverythingAsPackages(name) {
+    const { files, where } = await savePackages(await savedSessions(), await SessionStore.listCaptures(), `${name}-${today()}`, true);
+    logStatus(`Saved ${files} file${files === 1 ? '' : 's'} to ${where}.`, 'ok');
+  }
+
+  // --- Talking to the app's window ---
+  let appWindow = null;
+  let sending = false;
+  let sendAgain = false;
+  let autoSendTimer = null;
+
+  function appIsOpen() {
+    return Boolean(appWindow && !appWindow.closed);
+  }
+
+  // Call straight from a click, or the browser blocks the window
+  function openAppWindow() {
+    if (appIsOpen()) return;
+    const win = clickedWindow();
+    appWindow = win.open(APP_URL, 'fit-rater-app', 'popup,width=1360,height=940');
+    if (!appWindow) throw new Error('Your browser blocked the app window. Allow pop-ups for YouTube and try again.');
+  }
+
+  function askApp(type, payload, ms, transfer) {
+    return new Promise((resolve, reject) => {
+      const id = genId('q');
+      const message = { ...payload, type: `kfr-${type}`, id };
+      let repeat = null;
+      const finish = (fn, value) => {
+        cancelTimer(limit);
+        cancelTimer(repeat);
+        window.removeEventListener('message', onMessage);
+        fn(value);
+      };
+      const onMessage = ({ origin, data }) => {
+        if (origin !== APP_ORIGIN || !data || data.type !== 'kfr-answer' || data.id !== id) return;
+        if (data.error) finish(reject, new Error(data.error));
+        else finish(resolve, data);
+      };
+      const limit = trackTimeout(() => finish(reject, new Error('The app did not answer.')), ms);
+      window.addEventListener('message', onMessage);
+      const post = () => appWindow.postMessage(message, APP_ORIGIN, transfer || []);
+      // The app can't hear anything until it has loaded, so a greeting repeats
+      if (type === 'hello') repeat = trackInterval(post, 250);
+      post();
+    });
+  }
+
+  // Sends what the app doesn't have yet. Returns what it says it holds afterwards.
+  async function sendSessions(sessions, captures, { everything, onProgress }) {
+    await askApp('hello', {}, APP_ANSWER_MS);
+    const { missing } = await askApp('have', { photoIds: captures.map((f) => f.id) }, APP_ANSWER_MS);
+    const wanted = new Set(missing);
+    const plans = planPackages(sessions, captures.filter((f) => wanted.has(f.id)), PACKAGE_MAX_BYTES);
+    for (const [i, plan] of plans.entries()) {
+      if (onProgress) onProgress(i + 1, plans.length);
+      const zip = await buildPackage({
+        ...plan,
+        groups: everything ? rosters : groupsOf(plan.sessions),
+        withSettings: Boolean(everything) && i === 0,
+      });
+      const bytes = await zip.arrayBuffer();
+      await askApp('package', { bytes }, APP_SAVE_MS, [bytes]);
+    }
+    const held = await askApp('check', { sessionIds: sessions.map((s) => s.videoId), photoIds: captures.map((f) => f.id) }, APP_ANSWER_MS);
+    appWindow.postMessage({ type: 'kfr-done' }, APP_ORIGIN);
+    return { photosSent: wanted.size, missingSessions: held.missingSessions.length, missingPhotos: held.missingPhotos.length };
+  }
+
+  function readSent() {
+    return (typeof GM_getValue === 'function' && GM_getValue(GM_KEY_SENT, null)) || {};
+  }
+
+  function rememberSent(sessions) {
+    if (typeof GM_setValue !== 'function') return;
+    const sent = readSent();
+    for (const s of sessions) sent[s.videoId] = s.revision;
+    GM_setValue(GM_KEY_SENT, sent);
+  }
+
+  async function sendOpenSession() {
+    const s = await savedOpenSession();
+    const ids = new Set(sessionFrameIds(s));
+    const captures = (await SessionStore.listCaptures()).filter((f) => ids.has(f.id));
+    const res = await sendSessions([s], captures, {});
+    if (res.missingSessions + res.missingPhotos > 0) throw new Error(`The app is missing ${res.missingPhotos} photos. Try again.`);
+    rememberSent([s]);
+    return res;
+  }
+
+  // Runs one send at a time. A change made meanwhile is sent right after.
+  async function runSend(send) {
+    if (sending) {
+      sendAgain = true;
+      return;
+    }
+    sending = true;
+    try {
+      await send();
+    } finally {
+      sending = false;
+      if (sendAgain) {
+        sendAgain = false;
+        autoSendSoon();
+      }
+      if (drawerOpen && activeTab === 'session' && !cropMemberId && !isRating() && !isTypingInDrawer()) renderActiveTab();
+    }
+  }
+
+  // After a save, passes the session on by itself while the app is open
+  function autoSendSoon() {
+    if (IN_APP || !settings.autoSend || !session || !appIsOpen()) return;
+    if (autoSendTimer !== null) cancelTimer(autoSendTimer);
+    autoSendTimer = trackTimeout(() => {
+      autoSendTimer = null;
+      if (!session || !appIsOpen() || readSent()[session.videoId] === session.revision) return;
+      runSend(sendOpenSession).catch((err) => logStatus(`Not sent to the app: ${err.message}`, 'warn'));
+    }, 1000);
+  }
+
+  async function withButton(btn, busyLabel, run) {
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = busyLabel;
+    try {
+      await run();
+    } catch (err) {
+      logStatus(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  }
+
+  function renderSendCard() {
+    const current = readSent()[session.videoId] === session.revision && !dirtySave;
+    const sendBtn = el('button', 'btn sm primary', 'Send to app');
+    sendBtn.type = 'button';
+    sendBtn.disabled = sending;
+    sendBtn.addEventListener('click', () => withButton(sendBtn, 'Sending…', async () => {
+      openAppWindow();
+      await runSend(async () => {
+        const { photosSent } = await sendOpenSession();
+        logStatus(`The app has this session (${photosSent} new photo${photosSent === 1 ? '' : 's'}).`, 'ok');
+      });
+    }));
+    const saveBtn = el('button', 'btn sm', 'Save package');
+    saveBtn.type = 'button';
+    saveBtn.title = 'Save this session and its photos as one file, to open in the app by hand';
+    saveBtn.addEventListener('click', () => withButton(saveBtn, 'Saving…', saveOpenSessionPackage));
+    const row = el('div', 'row');
+    row.append(sendBtn, saveBtn);
+    return makeCard(
+      'Fit Rater app',
+      row,
+      el('div', 'muted', current ? 'The app has everything in this session.' : 'Some changes here haven’t been sent to the app.'),
+      makeCheckbox('While the app is open, send changes by themselves', settings.autoSend, (on) => {
+        patchSettings({ autoSend: on });
+        autoSendSoon();
+      })
+    );
+  }
+
+  function renderMoveCard() {
+    const moveBtn = el('button', 'btn sm primary', 'Move everything to the app');
+    moveBtn.type = 'button';
+    moveBtn.addEventListener('click', () => withButton(moveBtn, 'Moving…', async () => {
+      if (sending) throw new Error('A send is still running. Try again in a moment.');
+      openAppWindow();
+      await runSend(async () => {
+        const sessions = await savedSessions();
+        const captures = await SessionStore.listCaptures();
+        const res = await sendSessions(sessions, captures, {
+          everything: true,
+          onProgress: (n, of) => { moveBtn.textContent = `Moving ${n} of ${of}…`; },
+        });
+        if (res.missingSessions + res.missingPhotos > 0) {
+          throw new Error(`The app is missing ${res.missingSessions} sessions and ${res.missingPhotos} photos. Try again.`);
+        }
+        rememberSent(sessions);
+        logStatus(`The app has all ${sessions.length} sessions and ${captures.length} photos.`, 'ok');
+      });
+    }));
+    const saveBtn = el('button', 'btn sm', 'Save everything as packages');
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', () => withButton(saveBtn, 'Saving…', () => saveEverythingAsPackages('fit-rater-everything')));
+    const row = el('div', 'row');
+    row.append(moveBtn, saveBtn);
+    return makeCard(
+      'Fit Rater app',
+      el('div', 'muted', 'Copies every session, photo, rating, group and card setting. Everything here stays as it is.'),
+      row
+    );
+  }
+
+  /* __KFR_APP_ONLY__ The app's build puts app/app.js here. */
+
   // --- Wire UI Events ---
   addListener(pillBtn, 'click', () => toggleDrawer(true));
-  addListener(pageBarBtn, 'click', () => loadVideoSession(currentPageVideoId(), { create: !pageHasSaved, latest: true }));
+  if (!IN_APP) addListener(pageBarBtn, 'click', () => loadVideoSession(currentPageVideoId(), { create: !pageHasSaved, latest: true }));
   addListener(wideBtn, 'click', () => resizePopoutTo('wide'));
   addListener(maxBtn, 'click', () => resizePopoutTo('max'));
   addListener(popoutBtn, 'click', () => {
@@ -12443,7 +12952,8 @@
   onFullscreenChange();
   openPageVideo(currentPageVideoId());
   schedulePillRetries();
-  trackInterval(maybeAutoDownload, 60 * 1000);
+  if (IN_APP) startApp();
+  else trackInterval(maybeAutoDownload, 60 * 1000);
   logStatus(`K-Pop Fit Rater v${SCRIPT_VERSION} ready.`, 'info');
 
   function warnOtherCopy() {
