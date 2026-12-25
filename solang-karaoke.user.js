@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.5.1
+// @version      1.6.0
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.5.1' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.6.0' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -147,17 +147,43 @@
     } catch (_) {}
   }
 
-  let settings = getStored('settings', {
+  const DEFAULT_SETTINGS = {
     visible: true,
-    showRoman: true,
+    showHangul: true,
+    showRoman: false,
     showEnglish: true,
+    showNextLine: true,
+    showProgressBar: true,
     bgMode: 'glass', // glass, none
+    bgOpacity: 72, // 0..100
+    borderRadius: 16, // 0..28 px
     dockPosition: 'bottom', // bottom, top
+    textAlign: 'center', // left, center, right
+    maxWidth: 'normal', // compact, normal, wide
+    verticalMargin: 36, // 0..180 px
+    fullscreenScale: 100, // 75..150 %
+    fullscreenMargin: 56, // 0..180 px
     fontSize: 'md', // sm, md, lg, xl
+    textScale: 100, // 75..150 %
+    englishScale: 100, // 70..130 %
+    fontFamily: 'system', // system, noto, pretendard, rounded, mono
+    fontWeight: 'extrabold', // medium, bold, extrabold
+    maxLines: 'auto', // auto, single
+    lineTransition: 'none', // none, fade, slide
+    edgeStyle: 'shadow', // none, shadow, outline, glow
+    lineGap: 3, // 0..16 px
+    englishItalic: true,
+    nextLineOpacity: 55, // 20..100 %
+    hangulColor: '#ffffff',
+    romanColor: '#38bdf8',
+    englishColor: '#cbd5e1',
+    accentColor: '#38bdf8',
     manualOffset: 0.0,
     videoOffsets: {},
     customPosition: null
-  });
+  };
+
+  let settings = { ...DEFAULT_SETTINGS, ...(getStored('settings', {}) || {}) };
   if (!settings.videoOffsets || typeof settings.videoOffsets !== 'object') {
     settings.videoOffsets = {};
   }
@@ -166,6 +192,67 @@
   }
   if (settings.dockPosition !== 'top') {
     settings.dockPosition = 'bottom';
+  }
+
+  // Last appearance snapshot received from Solang Studio (/api/companion/sync)
+  let lastServerSettings = null;
+  const SERVER_MANAGED_KEYS = [
+    'visible',
+    'showHangul',
+    'showRoman',
+    'showEnglish',
+    'showNextLine',
+    'showProgressBar',
+    'bgMode',
+    'bgOpacity',
+    'borderRadius',
+    'dockPosition',
+    'textAlign',
+    'maxWidth',
+    'verticalMargin',
+    'fullscreenScale',
+    'fullscreenMargin',
+    'fontSize',
+    'textScale',
+    'englishScale',
+    'fontFamily',
+    'fontWeight',
+    'maxLines',
+    'lineTransition',
+    'edgeStyle',
+    'lineGap',
+    'englishItalic',
+    'nextLineOpacity',
+    'hangulColor',
+    'romanColor',
+    'englishColor',
+    'accentColor'
+  ];
+
+  function applyServerSettings(incoming) {
+    if (!incoming || typeof incoming !== 'object') return;
+    const isInitial = lastServerSettings === null;
+    let changed = false;
+    for (const key of SERVER_MANAGED_KEYS) {
+      if (incoming[key] === undefined) continue;
+      const serverChanged = isInitial || lastServerSettings[key] !== incoming[key];
+      if (!serverChanged) continue;
+      if (key === 'dockPosition' && incoming[key] !== settings.dockPosition) {
+        settings.customPosition = null;
+      }
+      if (settings[key] !== incoming[key]) {
+        settings[key] = incoming[key];
+        changed = true;
+      }
+    }
+    lastServerSettings = {};
+    for (const key of SERVER_MANAGED_KEYS) {
+      if (incoming[key] !== undefined) lastServerSettings[key] = incoming[key];
+    }
+    if (changed) {
+      setStored('settings', settings);
+      applySettings();
+    }
   }
 
   let syncInFlight = false;
@@ -236,23 +323,45 @@
   styleEl.id = 'solang-karaoke-styles';
   styleEl.textContent = `
     #solang-karaoke-overlay {
+      --solang-bg-alpha: 0.72;
+      --solang-radius: 16px;
+      --solang-windowed-margin-v: 36px;
+      --solang-fullscreen-margin-v: 56px;
+      --solang-margin-v: var(--solang-windowed-margin-v);
+      --solang-windowed-scale: 1;
+      --solang-fullscreen-scale: 1;
+      --solang-scale: var(--solang-windowed-scale);
+      --solang-english-scale: 1;
+      --solang-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", "Malgun Gothic", sans-serif;
+      --solang-weight: 800;
+      --solang-line-gap: 3px;
+      --solang-text-align: center;
+      --solang-hangul-color: #ffffff;
+      --solang-roman-color: #38bdf8;
+      --solang-english-color: #cbd5e1;
+      --solang-accent-color: #38bdf8;
+      --solang-next-opacity: 0.55;
+      --solang-max-width: min(88%, 920px);
+      --solang-english-style: italic;
+      --solang-edge-shadow: 0 2px 10px rgba(0, 0, 0, 0.9), 0 0 15px rgba(255, 255, 255, 0.25);
+
       position: absolute;
-      bottom: 36px;
+      bottom: var(--solang-margin-v);
       left: 50%;
       transform: translateX(-50%);
       z-index: 2000;
-      min-width: 300px;
-      max-width: min(88%, 920px);
+      min-width: 280px;
+      max-width: var(--solang-max-width);
       padding: 8px 20px 10px;
-      border-radius: 16px;
-      background: rgba(8, 12, 24, 0.72);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      box-shadow: 0 10px 28px -10px rgba(0, 0, 0, 0.55);
+      border-radius: var(--solang-radius);
+      background: rgba(8, 12, 24, var(--solang-bg-alpha));
+      border: 1px solid rgba(255, 255, 255, calc(var(--solang-bg-alpha) * 0.18));
+      box-shadow: 0 10px 28px -10px rgba(0, 0, 0, calc(var(--solang-bg-alpha) * 0.75));
       color: #fff;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+      font-family: var(--solang-font-family);
       user-select: none;
       cursor: default;
-      transition: opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1), bottom 0.22s ease-out, background 0.2s ease, border-color 0.2s ease;
+      transition: opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1), bottom 0.22s ease-out, top 0.22s ease-out, background 0.2s ease, border-color 0.2s ease;
       pointer-events: auto;
     }
 
@@ -264,22 +373,22 @@
       box-shadow: none;
     }
 
-    #solang-karaoke-overlay.solang-bg-none .solang-hangul,
-    #solang-karaoke-overlay.solang-bg-none .solang-roman,
-    #solang-karaoke-overlay.solang-bg-none .solang-english,
-    #solang-karaoke-overlay.solang-bg-none .solang-next-line {
-      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.98), 0 0 18px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 1);
+    #solang-karaoke-overlay.solang-bg-none:hover,
+    #solang-karaoke-overlay.solang-bg-none.solang-drawer-open {
+      background: rgba(8, 12, 24, 0.78);
+      border-color: rgba(255, 255, 255, 0.14);
     }
 
-    #solang-karaoke-overlay:hover,
-    #solang-karaoke-overlay.solang-drawer-open {
-      background: rgba(8, 12, 24, 0.90);
-      border-color: rgba(255, 255, 255, 0.16);
+    /* Fullscreen overrides (zero JS resize churn) */
+    #movie_player.ytp-fullscreen #solang-karaoke-overlay,
+    :fullscreen #solang-karaoke-overlay {
+      --solang-scale: var(--solang-fullscreen-scale);
+      --solang-margin-v: var(--solang-fullscreen-margin-v);
     }
 
     /* Auto-dodge YouTube bottom scrubber/controls when visible */
-    #movie_player:not(.ytp-autohide) #solang-karaoke-overlay.solang-docked {
-      bottom: 92px;
+    #movie_player:not(.ytp-autohide) #solang-karaoke-overlay.solang-docked:not(.solang-dock-top) {
+      bottom: max(92px, var(--solang-margin-v));
     }
 
     #solang-karaoke-overlay.solang-docked {
@@ -491,66 +600,99 @@
 
     /* Lyrics Display Area */
     .solang-lyrics-stage {
-      text-align: center;
+      text-align: var(--solang-text-align);
       padding: 2px 0;
     }
 
     /* Top dock preset (avoids burned-in MV subtitles) */
     #solang-karaoke-overlay.solang-docked.solang-dock-top {
-      top: 28px;
+      top: var(--solang-margin-v);
       bottom: auto !important;
     }
 
-    /* Responsive Font Size Presets (scales cleanly from app window to 4K fullscreen) */
-    .solang-size-sm .solang-hangul { font-size: clamp(14px, 1.8vw, 22px); line-height: 1.3; }
-    .solang-size-sm .solang-roman { font-size: clamp(10px, 1.15vw, 14px); line-height: 1.3; }
-    .solang-size-sm .solang-english { font-size: clamp(9px, 1.0vw, 12px); line-height: 1.3; }
+    /* Responsive Font Size Presets (multiplied by --solang-scale) */
+    .solang-size-sm .solang-hangul { font-size: calc(clamp(14px, 1.8vw, 22px) * var(--solang-scale)); line-height: 1.3; }
+    .solang-size-sm .solang-roman { font-size: calc(clamp(10px, 1.15vw, 14px) * var(--solang-scale)); line-height: 1.3; }
+    .solang-size-sm .solang-english { font-size: calc(clamp(9px, 1.0vw, 12px) * var(--solang-scale) * var(--solang-english-scale)); line-height: 1.3; }
 
-    .solang-size-md .solang-hangul { font-size: clamp(18px, 2.3vw, 30px); line-height: 1.35; }
-    .solang-size-md .solang-roman { font-size: clamp(11px, 1.35vw, 18px); line-height: 1.35; }
-    .solang-size-md .solang-english { font-size: clamp(10px, 1.15vw, 15px); line-height: 1.35; }
+    .solang-size-md .solang-hangul { font-size: calc(clamp(18px, 2.3vw, 30px) * var(--solang-scale)); line-height: 1.35; }
+    .solang-size-md .solang-roman { font-size: calc(clamp(11px, 1.35vw, 18px) * var(--solang-scale)); line-height: 1.35; }
+    .solang-size-md .solang-english { font-size: calc(clamp(10px, 1.15vw, 15px) * var(--solang-scale) * var(--solang-english-scale)); line-height: 1.35; }
 
-    .solang-size-lg .solang-hangul { font-size: clamp(22px, 2.9vw, 38px); line-height: 1.4; }
-    .solang-size-lg .solang-roman { font-size: clamp(13px, 1.7vw, 22px); line-height: 1.4; }
-    .solang-size-lg .solang-english { font-size: clamp(11px, 1.4vw, 18px); line-height: 1.4; }
+    .solang-size-lg .solang-hangul { font-size: calc(clamp(22px, 2.9vw, 38px) * var(--solang-scale)); line-height: 1.4; }
+    .solang-size-lg .solang-roman { font-size: calc(clamp(13px, 1.7vw, 22px) * var(--solang-scale)); line-height: 1.4; }
+    .solang-size-lg .solang-english { font-size: calc(clamp(11px, 1.4vw, 18px) * var(--solang-scale) * var(--solang-english-scale)); line-height: 1.4; }
 
-    .solang-size-xl .solang-hangul { font-size: clamp(26px, 3.5vw, 46px); line-height: 1.45; }
-    .solang-size-xl .solang-roman { font-size: clamp(15px, 2.0vw, 26px); line-height: 1.45; }
-    .solang-size-xl .solang-english { font-size: clamp(13px, 1.6vw, 21px); line-height: 1.45; }
+    .solang-size-xl .solang-hangul { font-size: calc(clamp(26px, 3.5vw, 46px) * var(--solang-scale)); line-height: 1.45; }
+    .solang-size-xl .solang-roman { font-size: calc(clamp(15px, 2.0vw, 26px) * var(--solang-scale)); line-height: 1.45; }
+    .solang-size-xl .solang-english { font-size: calc(clamp(13px, 1.6vw, 21px) * var(--solang-scale) * var(--solang-english-scale)); line-height: 1.45; }
+
+    /* Single-line truncation mode */
+    #solang-karaoke-overlay.solang-max-single .solang-hangul,
+    #solang-karaoke-overlay.solang-max-single .solang-roman,
+    #solang-karaoke-overlay.solang-max-single .solang-english {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Subtle CSS-only line transitions */
+    @keyframes solang-line-fade {
+      from { opacity: 0.25; }
+      to { opacity: 1; }
+    }
+    @keyframes solang-line-slide {
+      from { opacity: 0.25; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    #solang-karaoke-overlay.solang-transition-fade .solang-lyrics-stage.solang-line-enter {
+      animation: solang-line-fade 0.18s ease-out;
+    }
+    #solang-karaoke-overlay.solang-transition-slide .solang-lyrics-stage.solang-line-enter {
+      animation: solang-line-slide 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .solang-hangul:empty,
+    .solang-roman:empty,
+    .solang-english:empty,
+    .solang-next-line:empty {
+      display: none !important;
+    }
 
     .solang-hangul {
-      font-weight: 800;
+      font-weight: var(--solang-weight);
       letter-spacing: -0.01em;
-      color: #ffffff;
-      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9), 0 0 15px rgba(255, 255, 255, 0.3);
+      color: var(--solang-hangul-color);
+      text-shadow: var(--solang-edge-shadow);
       transition: color 0.15s ease;
     }
 
     .solang-roman {
       font-weight: 600;
-      color: #38bdf8;
-      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8), 0 0 10px rgba(56, 189, 248, 0.4);
-      margin-top: 2px;
+      color: var(--solang-roman-color);
+      text-shadow: var(--solang-edge-shadow);
+      margin-top: var(--solang-line-gap);
       letter-spacing: 0.01em;
     }
 
     .solang-english {
       font-weight: 400;
-      color: #cbd5e1;
-      opacity: 0.85;
-      margin-top: 3px;
-      font-style: italic;
-      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+      color: var(--solang-english-color);
+      opacity: 0.92;
+      margin-top: var(--solang-line-gap);
+      font-style: var(--solang-english-style);
+      text-shadow: var(--solang-edge-shadow);
     }
 
     .solang-next-line {
-      font-size: 12px;
+      font-size: calc(12px * var(--solang-scale));
       font-weight: 500;
-      color: rgba(226, 232, 240, 0.55);
-      margin-top: 5px;
+      color: var(--solang-hangul-color);
+      opacity: var(--solang-next-opacity);
+      margin-top: calc(var(--solang-line-gap) + 2px);
       min-height: 15px;
       letter-spacing: 0.01em;
-      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+      text-shadow: var(--solang-edge-shadow);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -560,16 +702,16 @@
     .solang-line-progress-wrap {
       width: 60%;
       height: 2px;
-      background: rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.16);
       border-radius: 9999px;
-      margin: 6px auto 0;
+      margin: calc(var(--solang-line-gap) + 3px) auto 0;
       overflow: hidden;
       position: relative;
     }
     .solang-line-progress-fill {
       height: 100%;
-      background: linear-gradient(90deg, #0284c7, #38bdf8, #818cf8);
-      box-shadow: 0 0 8px #38bdf8;
+      background: var(--solang-accent-color);
+      box-shadow: 0 0 8px var(--solang-accent-color);
       width: 0%;
       transition: width 0.08s linear;
     }
@@ -878,6 +1020,9 @@
       }
     });
 
+    const hangulEl = overlay.querySelector('#solang-hangul');
+    if (hangulEl) hangulEl.style.display = settings.showHangul !== false ? 'block' : 'none';
+
     const romanEl = overlay.querySelector('#solang-roman');
     if (romanEl) romanEl.style.display = settings.showRoman ? 'block' : 'none';
     if (btnToggleRoman) {
@@ -890,7 +1035,71 @@
       btnToggleEnglish.classList.toggle('solang-btn-active', settings.showEnglish);
     }
 
+    const nextLineEl = overlay.querySelector('#solang-next-line');
+    if (nextLineEl) nextLineEl.style.display = settings.showNextLine !== false ? 'block' : 'none';
+
+    const progressWrapEl = overlay.querySelector('.solang-line-progress-wrap');
+    if (progressWrapEl) progressWrapEl.style.display = settings.showProgressBar !== false ? 'block' : 'none';
+
+    // Apply Solang-managed appearance CSS variables
+    const bgAlpha = Math.max(0, Math.min(100, Number(settings.bgOpacity ?? 72))) / 100;
+    const radiusPx = Math.max(0, Math.min(28, Number(settings.borderRadius ?? 16)));
+    const marginV = Math.max(0, Math.min(180, Number(settings.verticalMargin ?? 36)));
+    const fullscreenMarginV = Math.max(0, Math.min(180, Number(settings.fullscreenMargin ?? 56)));
+    const textScale = Math.max(75, Math.min(150, Number(settings.textScale ?? 100))) / 100;
+    const fullscreenScale = Math.max(75, Math.min(150, Number(settings.fullscreenScale ?? 100))) / 100;
+    const englishScale = Math.max(70, Math.min(130, Number(settings.englishScale ?? 100))) / 100;
+    const lineGap = Math.max(0, Math.min(16, Number(settings.lineGap ?? 3)));
+    const nextOpacity = Math.max(20, Math.min(100, Number(settings.nextLineOpacity ?? 55))) / 100;
+    const fontFamilyMap = {
+      system: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", "Malgun Gothic", sans-serif',
+      noto: '"Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif',
+      pretendard: '"Pretendard", "Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif',
+      rounded: '"NanumSquareRound", "Jua", "Pretendard", "Noto Sans KR", "Malgun Gothic", ui-rounded, sans-serif',
+      mono: '"D2Coding", "NanumGothicCoding", "JetBrains Mono", "Cascadia Mono", Consolas, monospace'
+    };
+    const weightMap = { medium: '500', bold: '700', extrabold: '800' };
+    const maxWidthMap = {
+      compact: 'min(72%, 640px)',
+      normal: 'min(88%, 920px)',
+      wide: 'min(96%, 1280px)'
+    };
+    const accent = settings.accentColor || '#38bdf8';
+    const edgeMap = {
+      none: 'none',
+      shadow: '0 2px 10px rgba(0, 0, 0, 0.92), 0 0 14px rgba(0, 0, 0, 0.65)',
+      outline: '-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 2px 6px rgba(0, 0, 0, 0.95)',
+      glow: `0 2px 8px rgba(0, 0, 0, 0.9), 0 0 14px ${accent}`
+    };
+
+    overlay.style.setProperty('--solang-bg-alpha', String(bgAlpha));
+    overlay.style.setProperty('--solang-radius', `${radiusPx}px`);
+    overlay.style.setProperty('--solang-windowed-margin-v', `${marginV}px`);
+    overlay.style.setProperty('--solang-fullscreen-margin-v', `${fullscreenMarginV}px`);
+    overlay.style.setProperty('--solang-windowed-scale', String(textScale));
+    overlay.style.setProperty('--solang-fullscreen-scale', String(fullscreenScale));
+    overlay.style.setProperty('--solang-english-scale', String(englishScale));
+    overlay.style.setProperty('--solang-font-family', fontFamilyMap[settings.fontFamily] || fontFamilyMap.system);
+    overlay.style.setProperty('--solang-weight', weightMap[settings.fontWeight] || '800');
+    overlay.style.setProperty('--solang-line-gap', `${lineGap}px`);
+    overlay.style.setProperty('--solang-text-align', settings.textAlign || 'center');
+    overlay.style.setProperty('--solang-max-width', maxWidthMap[settings.maxWidth] || maxWidthMap.normal);
+    overlay.style.setProperty('--solang-english-style', settings.englishItalic === false ? 'normal' : 'italic');
+    overlay.style.setProperty('--solang-next-opacity', String(nextOpacity));
+    overlay.style.setProperty('--solang-hangul-color', settings.hangulColor || '#ffffff');
+    overlay.style.setProperty('--solang-roman-color', settings.romanColor || '#38bdf8');
+    overlay.style.setProperty('--solang-english-color', settings.englishColor || '#cbd5e1');
+    overlay.style.setProperty('--solang-accent-color', accent);
+    overlay.style.setProperty('--solang-edge-shadow', edgeMap[settings.edgeStyle] || edgeMap.shadow);
+
     overlay.classList.toggle('solang-bg-none', settings.bgMode === 'none');
+    overlay.classList.toggle('solang-max-single', settings.maxLines === 'single');
+    overlay.classList.toggle('solang-transition-fade', settings.lineTransition === 'fade');
+    overlay.classList.toggle('solang-transition-slide', settings.lineTransition === 'slide');
+    if (settings.lineTransition !== 'fade' && settings.lineTransition !== 'slide') {
+      const stageEl = overlay.querySelector('.solang-lyrics-stage');
+      if (stageEl) stageEl.classList.remove('solang-line-enter');
+    }
     overlay.classList.toggle('solang-drawer-open', showSettingsDrawer);
     if (btnToggleBg) {
       btnToggleBg.classList.toggle('solang-btn-active', settings.bgMode !== 'none');
@@ -919,12 +1128,17 @@
       overlay.classList.remove('solang-dock-top');
       overlay.style.bottom = 'auto';
       overlay.style.transform = 'none';
-      overlay.style.left = `${settings.customPosition.left}px`;
-      overlay.style.top = `${settings.customPosition.top}px`;
+      const parentRect = getPlayerContainer().getBoundingClientRect();
+      const maxLeft = Math.max(10, (parentRect.width || window.innerWidth) - 120);
+      const maxTop = Math.max(10, (parentRect.height || window.innerHeight) - 80);
+      const clampedLeft = Math.min(maxLeft, Math.max(10, Number(settings.customPosition.left) || 10));
+      const clampedTop = Math.min(maxTop, Math.max(10, Number(settings.customPosition.top) || 10));
+      overlay.style.left = `${clampedLeft}px`;
+      overlay.style.top = `${clampedTop}px`;
     } else {
       overlay.classList.add('solang-docked');
       overlay.classList.toggle('solang-dock-top', settings.dockPosition === 'top');
-      overlay.style.top = settings.dockPosition === 'top' ? '28px' : 'auto';
+      overlay.style.top = settings.dockPosition === 'top' ? '' : 'auto';
       overlay.style.left = '50%';
       overlay.style.bottom = '';
       overlay.style.transform = 'translateX(-50%)';
@@ -951,11 +1165,11 @@
       isFetchingLyrics = true;
       applySettings();
       const res = await gmFetch(`${SERVER_URL}/api/companion/lyrics?videoId=${encodeURIComponent(videoId)}`, { timeout: 45000 });
-      if (currentVideoId && currentVideoId !== videoId) return;
+      if (currentVideoId !== videoId) return;
       isFetchingLyrics = false;
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        if (currentVideoId && currentVideoId !== videoId) return;
+        if (currentVideoId !== videoId) return;
         if (data && data.success && data.lyrics?.length) {
           songData = data;
           hasLyricsForVideo = true;
@@ -1008,7 +1222,7 @@
       if (nextLineEl) nextLineEl.textContent = '';
       if (progress) progress.style.width = '0%';
     } catch (e) {
-      if (currentVideoId && currentVideoId !== videoId) return;
+      if (currentVideoId !== videoId) return;
       isFetchingLyrics = false;
       songData = null;
       hasLyricsForVideo = false;
@@ -1071,6 +1285,14 @@
       if (nextLineEl) {
         nextLineEl.textContent = nextLine ? (nextLine.hangul || nextLine.text || '') : '';
       }
+      if (settings.lineTransition === 'fade' || settings.lineTransition === 'slide') {
+        const stageEl = overlay.querySelector('.solang-lyrics-stage');
+        if (stageEl) {
+          stageEl.classList.remove('solang-line-enter');
+          void stageEl.offsetWidth;
+          stageEl.classList.add('solang-line-enter');
+        }
+      }
     }
 
     // Line progress bar percentage
@@ -1119,6 +1341,9 @@
       if (res && res.ok && res.json) {
         try {
           const data = await res.json();
+          if (data && data.settings && typeof data.settings === 'object') {
+            applyServerSettings(data.settings);
+          }
           if (data && data.commands && Array.isArray(data.commands)) {
             for (const cmd of data.commands) {
               const activeVideo = getVideo();
