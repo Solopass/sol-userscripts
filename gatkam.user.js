@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Alchemy Ultra - v7.8 Modular-Unified Edition
 // @namespace    http://tampermonkey.net/
-// @version      8.2.0-gatkam
+// @version      8.3.0-gatkam
 // @description  GatKam Next-gen YouTube Studio Suite with Unified Camera Engine, Viewfinder PTZ Physics, Autopilot, Live Telemetry Inspector, and Unclamped High-Speed Playback.
 // @author       Solopass
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/gatkam.user.js
@@ -2242,7 +2242,7 @@
   }
 
   // src/playback/flightrec.ts
-  var BUILD_STAMP = "5d0e8cff74";
+  var BUILD_STAMP = "9013037e4f";
   var LOGGER_URL = "http://127.0.0.1:7917/gatkam/log";
   var QUEUE_KEY = "gatkam_flightrec_queue";
   var MAX_QUEUE = 50;
@@ -5319,7 +5319,6 @@
             color: #f8fafc;
             background: rgba(15, 23, 42, 0.92);
             border: 1px solid rgba(255, 255, 255, 0.16);
-            backdrop-filter: blur(4px);
             pointer-events: none;
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
         }
@@ -8817,10 +8816,36 @@ ${formattedTranscript}
   }
 
   // src/ui/tabs/cockpit.ts
+  var openSections = new Set;
+  function buildCollapsible(id, title, meta, children) {
+    const details = el("details", { class: "gatkam-collapsible" }, [
+      el("summary", { class: "gatkam-section-summary" }, [
+        el("span", { class: "gatkam-section-title", text: title }),
+        meta ? el("span", { class: "gatkam-section-meta", text: meta }) : null
+      ]),
+      el("div", { class: "gatkam-collapsible-body" }, children)
+    ]);
+    if (openSections.has(id))
+      details.open = true;
+    details.addEventListener("toggle", () => {
+      if (details.open)
+        openSections.add(id);
+      else
+        openSections.delete(id);
+    });
+    return details;
+  }
   function buildCockpitPane(deps) {
     const { renderTabContent, setCurrentTab, isPopoutPreferred, setPopoutPreferred, isPopoutOpen, popOutPanel } = deps;
     const rate = getTargetRate();
     const isVert = isVerticalVideo();
+    const skipCount = SEGMENT_CATEGORIES.filter((c) => getCategoryMode(c.id) === "skip").length;
+    const showCount = SEGMENT_CATEGORIES.filter((c) => getCategoryMode(c.id) === "show").length;
+    const expOnCount = [isNoDowngradeOn(), isQualityCalmOn(), isOffPlaneOn()].filter(Boolean).length;
+    const codecLabel = getCodecPref() === "av1" ? "AV1" : getCodecPref() === "vp9" ? "VP9" : "Auto";
+    const frStatus = getFlightRecorderStatus();
+    const diagMeta = `${frStatus.enabled ? "Rec" : "Off"} · ${codecLabel}${expOnCount ? ` · ${expOnCount} exp` : ""}`;
+    const backupMeta = readBackupMeta() ? "Auto backup ready" : "Manual";
     return el("div", { class: "gatkam-pane" }, [
       el("div", { class: "gatkam-format-banner" }, [
         el("div", { style: { display: "flex", flexDirection: "column", gap: "3px" } }, [
@@ -9017,8 +9042,6 @@ ${formattedTranscript}
             }
           })
         ]),
-        ...buildFlightRecorderRows(renderTabContent),
-        ...buildSmoothSpeedExperimentRows(renderTabContent),
         el("div", { class: "gatkam-row" }, [
           el("span", { class: "gatkam-label", text: "SponsorBlock:", title: "Master switch: off ignores every segment type below" }),
           el("button", {
@@ -9030,7 +9053,6 @@ ${formattedTranscript}
             }
           })
         ]),
-        ...isSponsorSkipEnabled() ? buildSegmentCategoryRows(renderTabContent) : [],
         el("div", { class: "gatkam-row" }, [
           el("span", { class: "gatkam-label", text: "3px Autohide Progress HUD:" }),
           el("button", {
@@ -9120,9 +9142,16 @@ ${formattedTranscript}
               onclick: () => exportTranscript("notebooklm")
             })
           ])
-        ]),
+        ])
+      ]),
+      isSponsorSkipEnabled() ? buildCollapsible("sponsor-cats", "\uD83D\uDEE1️ SponsorBlock Categories & Extras", `${skipCount} skip · ${showCount} show`, buildSegmentCategoryRows(renderTabContent)) : null,
+      buildCollapsible("diagnostics", "\uD83E\uDE7A Diagnostics & Smooth-Speed Experiments", diagMeta, [
+        ...buildFlightRecorderRows(renderTabContent),
+        ...buildSmoothSpeedExperimentRows(renderTabContent)
+      ]),
+      buildCollapsible("backup", "\uD83D\uDCBE Backup & Restore", backupMeta, [
         el("div", { class: "gatkam-row" }, [
-          el("span", { class: "gatkam-label", text: "Backup & Restore:" }),
+          el("span", { class: "gatkam-label", text: "Settings Snapshot:" }),
           el("div", { class: "gatkam-btn-group" }, [
             el("button", {
               class: "gatkam-action-btn",
@@ -10869,30 +10898,46 @@ ${formattedTranscript}
         }
         .gatkam-tabs {
             display: flex;
-            gap: 6px;
+            gap: 4px;
             overflow-x: auto;
-            scrollbar-width: none;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(56, 189, 248, 0.25) transparent;
             white-space: nowrap;
+            min-width: 0;
+            flex: 1;
+            padding-bottom: 1px;
         }
         .gatkam-tabs::-webkit-scrollbar {
-            display: none;
+            height: 3px;
+        }
+        .gatkam-tabs::-webkit-scrollbar-thumb {
+            background: rgba(56, 189, 248, 0.28);
+            border-radius: 999px;
+        }
+        .gatkam-tabs::-webkit-scrollbar-track {
+            background: transparent;
         }
         .gatkam-tab-btn {
             background: transparent;
-            border: none;
-            padding: 6px 14px;
+            border: 1px solid transparent;
+            padding: 6px 10px;
             color: #94a3b8;
             font-weight: 700;
-            font-size: 13px;
+            font-size: 12.5px;
             border-radius: 6px;
             cursor: pointer;
-            transition: all 0.15s ease;
+            transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
             white-space: nowrap;
             flex-shrink: 0;
         }
-        .gatkam-tab-btn.active, .gatkam-tab-btn:hover {
+        .gatkam-tab-btn:hover {
+            color: #e2e8f0;
+            background: rgba(148, 163, 184, 0.12);
+        }
+        .gatkam-tab-btn.active {
             color: #38bdf8;
-            background: rgba(56, 189, 248, 0.12);
+            background: rgba(56, 189, 248, 0.14);
+            border-color: rgba(56, 189, 248, 0.28);
         }
 
         .gatkam-header-actions {
@@ -10978,7 +11023,11 @@ ${formattedTranscript}
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 8px;
+            gap: 10px;
+            margin-bottom: 6px;
+        }
+        .gatkam-row:last-child {
+            margin-bottom: 0;
         }
         .gatkam-label {
             font-size: 13px;
@@ -11006,20 +11055,94 @@ ${formattedTranscript}
             background: rgba(56, 189, 248, 0.15);
         }
         .gatkam-toggle-btn {
-            background: rgba(239, 68, 68, 0.2);
-            border: 1px solid rgba(239, 68, 68, 0.4);
-            color: #f87171;
-            padding: 5px 13px;
-            border-radius: 6px;
-            font-size: 12px;
+            background: rgba(148, 163, 184, 0.12);
+            border: 1px solid rgba(148, 163, 184, 0.3);
+            color: #94a3b8;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 11px;
             font-weight: 700;
+            letter-spacing: 0.3px;
             cursor: pointer;
             transition: all 0.15s ease;
+            flex-shrink: 0;
+        }
+        .gatkam-toggle-btn:hover {
+            border-color: rgba(226, 232, 240, 0.45);
+            color: #e2e8f0;
         }
         .gatkam-toggle-btn.enabled {
-            background: rgba(34, 197, 94, 0.2);
+            background: rgba(34, 197, 94, 0.18);
             border-color: rgba(34, 197, 94, 0.5);
             color: #4ade80;
+        }
+        .gatkam-toggle-btn.enabled:hover {
+            background: rgba(34, 197, 94, 0.28);
+            border-color: #4ade80;
+        }
+        #gatkam-menu button:focus-visible,
+        #gatkam-menu summary:focus-visible,
+        #gatkam-menu input:focus-visible,
+        #gatkam-menu select:focus-visible {
+            outline: 2px solid #38bdf8;
+            outline-offset: 2px;
+        }
+        .gatkam-collapsible {
+            background: rgba(30, 41, 59, 0.42);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        .gatkam-collapsible[open] {
+            border-color: rgba(56, 189, 248, 0.28);
+        }
+        .gatkam-section-summary {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 10px 14px;
+            font-size: 12.5px;
+            font-weight: 700;
+            color: #e2e8f0;
+            cursor: pointer;
+            user-select: none;
+            list-style: none;
+            transition: background 0.15s ease;
+        }
+        .gatkam-section-summary::-webkit-details-marker {
+            display: none;
+        }
+        .gatkam-section-summary:hover {
+            background: rgba(56, 189, 248, 0.08);
+        }
+        .gatkam-section-title {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .gatkam-section-title::before {
+            content: '▸';
+            font-size: 11px;
+            color: #64748b;
+            transition: transform 0.15s ease, color 0.15s ease;
+        }
+        .gatkam-collapsible[open] .gatkam-section-title::before {
+            transform: rotate(90deg);
+            color: #38bdf8;
+        }
+        .gatkam-section-meta {
+            font-size: 11px;
+            font-weight: 600;
+            color: #94a3b8;
+            background: rgba(15, 23, 42, 0.65);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 999px;
+            padding: 2px 8px;
+        }
+        .gatkam-collapsible-body {
+            padding: 10px 14px 12px;
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
         }
 
         .gatkam-format-banner {
@@ -12004,7 +12127,8 @@ ${formattedTranscript}
         }) : null,
         el("button", {
           class: `gatkam-tab-btn ${currentTab === "feed" ? "active" : ""}`,
-          text: "\uD83D\uDCF0 Feed & Library",
+          text: "\uD83D\uDCF0 Feed",
+          title: "Feed & Library",
           onclick: () => {
             currentTab = "feed";
             renderTabContent();
@@ -12012,7 +12136,8 @@ ${formattedTranscript}
         }),
         el("button", {
           class: `gatkam-tab-btn ${currentTab === "keys" ? "active" : ""}`,
-          text: "⌨️ Keys & Presets",
+          text: "⌨️ Keys",
+          title: "Keys & Presets",
           onclick: () => {
             currentTab = "keys";
             renderTabContent();

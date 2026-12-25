@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GatKam - Watch History
 // @namespace    https://github.com/Solopass/gatkam
-// @version      1.1.0
+// @version      1.1.1
 // @description  Records every YouTube video you watch (title, channel, time, how much you played, at what speed) in this browser, with export, Google Takeout import and a copy on disk through the GatKam logger.
 // @author       Solopass
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/gatkam-history.user.js
@@ -510,6 +510,7 @@ a.t:hover { color: #38bdf8; }
 .foot { padding: 10px 16px; border-top: 1px solid #1e293b; display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .btn { background: #1e293b; border: 1px solid #334155; color: #e2e8f0; border-radius: 8px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 12px; }
 .btn:hover { border-color: #38bdf8; }
+.btn:focus-visible, .chip:focus-visible, .close:focus-visible, a.t:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
 .empty, .more { color: #94a3b8; text-align: center; padding: 24px 0; }
 `;
   var host = null;
