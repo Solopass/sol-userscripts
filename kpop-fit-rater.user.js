@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      2.8.1
+// @version      2.8.2
 // @description  Local-first K-pop outfit rater for YouTube watch and live pages: capture portraits, crop, rate, annotate, and export summary cards.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '2.8.1'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '2.8.2'; // Shown in the panel; keep in step with @version
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
   const DB_VERSION = 1;
@@ -3632,7 +3632,7 @@
     const top = ranked[0];
     if (top) {
       const base = hero - 92;
-      const place = top.place ? (ranked.filter((r) => r.place === 1).length > 1 ? 'Tied 1st' : '1st') : '';
+      const place = top.place ? '1st' : ''; // Ties show in the ranking below
       let x = 52;
       if (place) {
         ctx.font = strong(42);
@@ -3643,7 +3643,7 @@
         x += w + 20;
       }
       ctx.fillStyle = pal.ink;
-      fitText(ctx, top.member.name, x, base, 372 - x, 72, strong, 30);
+      fitText(ctx, top.member.name, x, base, 335 - x, 72, strong, 30);
       const score = card.scoreOf(top.member);
       if (score) {
         ctx.fillStyle = pal.score;
