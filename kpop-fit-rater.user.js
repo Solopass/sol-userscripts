@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      2.9.0
+// @version      2.10.0
 // @description  Local-first K-pop outfit rater for YouTube watch and live pages: capture portraits, crop, rate, annotate, and export summary cards.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '2.9.0'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '2.10.0'; // Shown in the panel; keep in step with @version
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
   const DB_VERSION = 1;
@@ -949,6 +949,7 @@
     if (code === 'ArrowLeft' || code === 'ArrowUp') return { type: 'move', by: -1 };
     if (code === 'ArrowRight' || code === 'ArrowDown' || code === 'Enter') return { type: 'move', by: 1 };
     if (code === 'KeyN') return { type: 'note' };
+    if (code === 'KeyL') return { type: 'favorite' };
     if (code === 'Escape') return { type: 'exit' };
     const letter = /^Key([A-Z])$/.exec(code);
     if (!letter) return null;
@@ -967,7 +968,7 @@
   function searchSessions(sessions, query, groupNames) {
     const words = normalizeText(query.text || '').split(' ').filter(Boolean);
     const minScore = Number(query.minScore) || 0;
-    const perMember = Boolean(query.member || query.tag || minScore);
+    const perMember = Boolean(query.member || query.tag || query.favorite || minScore);
     const out = [];
     for (const s of sessions) {
       if (query.group && s.groupId !== query.group) continue;
@@ -975,12 +976,13 @@
       const meta = s.meta || {};
       const haystack = normalizeText([
         s.videoId, groupNames[s.groupId] || '', meta.song, meta.show, meta.date, meta.videoTitle,
-        ...all.map((m) => `${m.name} ${m.note || ''}`),
+        ...all.map((m) => `${m.name} ${m.typedName || ''} ${m.note || ''}`),
       ].join(' '));
       if (!words.every((w) => haystack.includes(w))) continue;
       const matched = !perMember ? [] : all.filter((m) =>
         (!query.member || m.name === query.member) &&
         (!query.tag || (Array.isArray(m.tags) && m.tags.includes(query.tag))) &&
+        (!query.favorite || m.favorite) &&
         (!minScore || (m.score !== null && m.score >= minScore)));
       if (perMember && matched.length === 0) continue;
       out.push({ session: s, matched });
@@ -1143,14 +1145,15 @@
   const PHOTOCARD_RATIO = 1.56; // Height over width of a whole photocard, border included
   const PHOTOCARD_PHOTO = 0.7; // Width over height of the photo in it
 
-  // Best score first, ties sharing a place. Without scores it is just the session's order.
+  // Best score first, favorites winning ties. Fits that are still equal share a place.
+  // Without scores it is just the session's order.
   function rankMembers(members, showScores) {
     if (!showScores) return members.map((m) => ({ member: m, place: 0 }));
     const value = (m) => normalizeScore(m.score) ?? -1;
-    const sorted = [...members].sort((a, b) => value(b) - value(a));
+    const sorted = [...members].sort(compareFits);
     return sorted.map((m) => ({
       member: m,
-      place: value(m) < 0 ? 0 : sorted.findIndex((x) => value(x) === value(m)) + 1,
+      place: value(m) < 0 ? 0 : sorted.findIndex((x) => compareFits(x, m) === 0) + 1,
     }));
   }
 
@@ -1425,9 +1428,18 @@
     return solveGrid(Math.max(1, count), settings.cardAspect, settings.cardColumns).tileAspect;
   }
 
-  // Lookbook keeps the session's order, the others go by score
+  // These rank by score. The others keep the session's order.
+  const RANKED_LAYOUTS = ['photocard', 'musicshow', 'solo'];
+
   function lookOrder(settings, members) {
-    return settings.cardLayout === 'lookbook' ? members.map((member) => ({ member, place: 0 })) : rankMembers(members, settings.showScores);
+    return !RANKED_LAYOUTS.includes(settings.cardLayout) ? members.map((member) => ({ member, place: 0 })) : rankMembers(members, settings.showScores);
+  }
+
+  // Puts the listed ids in their new order. Ids that aren't listed keep their place.
+  function reorderIds(order, ids) {
+    const next = ids.filter((id) => order.includes(id));
+    const moving = new Set(next);
+    return order.map((id) => (moving.has(id) ? next.shift() : id));
   }
 
   // The shape the cropper should use for one member, counting only members the card shows
@@ -1520,7 +1532,7 @@
     for (const m of memberList) {
       const s = normalizeScore(m.score);
       if (s !== null) {
-        rated.push({ id: m.id, name: m.name, score: s });
+        rated.push({ id: m.id, name: m.name, score: s, favorite: Boolean(m.favorite) });
       }
     }
     if (rated.length === 0) {
@@ -1529,7 +1541,8 @@
     const sum = rated.reduce((acc, item) => acc + item.score, 0);
     const average = sum / rated.length;
     const maxScore = Math.max(...rated.map((r) => r.score));
-    const mvps = rated.filter((r) => r.score === maxScore);
+    const top = rated.filter((r) => r.score === maxScore);
+    const mvps = top.some((r) => r.favorite) ? top.filter((r) => r.favorite) : top;
     return {
       ratedCount: rated.length,
       average,
@@ -1567,11 +1580,96 @@
     if (!s.members || typeof s.members !== 'object') s.members = {};
     for (const m of Object.values(s.members)) {
       if (m && Array.isArray(m.tags)) m.tags = renameTags(m.tags);
+      if (m) m.favorite = Boolean(m.favorite);
     }
     if (!Array.isArray(s.staging)) s.staging = [];
     if (!s.createdAt) s.createdAt = Date.now();
     if (!s.updatedAt) s.updatedAt = s.createdAt;
     return s;
+  }
+
+  // Each outfit in a video is its own session. The first is stored under the video's ID, later ones
+  // under `ID~2`, `ID~3` and so on. YouTube IDs never contain a `~`.
+  function videoOf(sessionId) {
+    return String(sessionId || '').split('~')[0];
+  }
+
+  function outfitNumber(sessionId) {
+    return Number(String(sessionId || '').split('~')[1]) || 1;
+  }
+
+  function outfitId(videoId, number) {
+    return number > 1 ? `${videoOf(videoId)}~${number}` : videoOf(videoId);
+  }
+
+  // 'Outfit 2' and up. The first has no label, since most videos have just one.
+  function outfitLabel(s) {
+    const n = outfitNumber(s && s.videoId);
+    return n > 1 ? `Outfit ${n}` : '';
+  }
+
+  function watchUrl(sessionId) {
+    return `https://www.youtube.com/watch?v=${encodeURIComponent(videoOf(sessionId))}`;
+  }
+
+  // Sorts best first. Among equal scores, favorites come first.
+  function compareFits(a, b) {
+    const value = (m) => normalizeScore(m.score) ?? -1;
+    return value(b) - value(a) || Number(Boolean(b.favorite)) - Number(Boolean(a.favorite));
+  }
+
+  // Names match whatever their capitals, width or stray spaces
+  function nameKey(name) {
+    return normalizeText(name || '').trim();
+  }
+
+  // The group's own spelling of a name, or the name itself when nobody in the group uses it
+  function linkedName(name, roster) {
+    const key = nameKey(name);
+    const members = (roster && roster.members) || [];
+    const found = key && (members.find((m) => nameKey(m.name) === key) ||
+      members.find((m) => (m.aliases || []).some((a) => nameKey(a) === key)));
+    return found ? found.name : String(name || '').trim();
+  }
+
+  // Copies of the sessions with linked names, for screens that follow a member across sessions
+  function linkSessionNames(sessions, rosterList) {
+    const byId = new Map((rosterList || []).map((x) => [x.id, x]));
+    return sessions.map((s) => {
+      const roster = byId.get(s.groupId);
+      const members = Object.fromEntries(Object.entries(s.members || {}).map(([id, m]) => {
+        const name = m && linkedName(m.name, roster);
+        return [id, m && name !== m.name ? { ...m, name, typedName: m.name } : m];
+      }));
+      return { ...s, members };
+    });
+  }
+
+  // Names used in a group's sessions that match nobody in the group
+  function unlinkedNames(sessions, roster) {
+    if (!roster) return [];
+    const known = new Set(roster.members.flatMap((m) => [m.name, ...(m.aliases || [])]).map((n) => nameKey(n)));
+    const found = new Map();
+    for (const s of sessions) {
+      if (s.groupId !== roster.id) continue;
+      for (const m of activeSessionMembers(s)) {
+        const key = nameKey(m.name);
+        if (key && !known.has(key) && !found.has(key)) found.set(key, m.name.trim());
+      }
+    }
+    return [...found.values()].sort((a, b) => a.localeCompare(b));
+  }
+
+  // Links a spelling to one member. A spelling belongs to one member at a time.
+  function addAlias(roster, member, spelling) {
+    const name = String(spelling || '').trim();
+    const key = nameKey(name);
+    if (!key || roster.members.some((m) => nameKey(m.name) === key)) return false;
+    for (const m of roster.members) {
+      if (m.aliases) m.aliases = m.aliases.filter((a) => nameKey(a) !== key);
+    }
+    member.aliases = [...(member.aliases || []), name];
+    return true;
   }
 
   // Keeps only setup settings with a valid value
@@ -1757,8 +1855,10 @@
     const seconds = Math.max(0, Math.floor(Number(frame.time) || 0));
     return {
       id: frame.id,
-      videoId: frame.videoId,
-      videoUrl: `https://www.youtube.com/watch?v=${encodeURIComponent(frame.videoId)}&t=${seconds}s`,
+      videoId: videoOf(frame.videoId),
+      sessionId: session ? session.videoId : frame.videoId,
+      outfit: outfitNumber(session ? session.videoId : frame.videoId),
+      videoUrl: `${watchUrl(frame.videoId)}&t=${seconds}s`,
       videoTitle: meta.videoTitle || info.videoTitle || '',
       time: Number(frame.time) || 0,
       capturedAt: new Date(frame.createdAt || 0).toISOString(),
@@ -1774,6 +1874,7 @@
       tier: score === null ? '' : scoreToTier(score),
       tags: renameTags(rated.tags),
       note: rated.note || '',
+      favorite: Boolean(rated.favorite),
       crop: rated.crop ? { ...rated.crop } : null,
     };
   }
@@ -1911,7 +2012,7 @@
   function buildTextSummary(sess, groupName, opts) {
     if (!sess) return '';
     const s = opts || {};
-    const title = [groupName || '', sess.meta && sess.meta.song || ''].filter(Boolean).join(' — ') || sess.videoId || 'K-Pop Fit Rater';
+    const title = [groupName || '', sess.meta && sess.meta.song || '', outfitLabel(sess)].filter(Boolean).join(' — ') || sess.videoId || 'K-Pop Fit Rater';
     const sub = [sess.meta && sess.meta.show || '', sess.meta && sess.meta.date || ''].filter(Boolean).join(' · ');
     const ordered = (sess.order || []).map((id) => sess.members && sess.members[id]).filter(Boolean);
     const stats = computeSessionRatings(ordered);
@@ -1926,7 +2027,7 @@
         : 'Unrated';
       const tags = Array.isArray(m.tags) && m.tags.length > 0 ? ` [${m.tags.join(', ')}]` : '';
       const note = m.note ? ` — ${m.note}` : '';
-      lines.push(`- ${m.name}: ${score}${tags}${note}`);
+      lines.push(`- ${m.name}: ${score}${m.favorite ? ' ♥' : ''}${tags}${note}`);
     }
     const footer = [s.cardFooter ? s.cardFooter.trim() : '', s.handle ? `@${s.handle.replace(/^@/, '')}` : ''].filter(Boolean).join(' · ');
     if (footer) {
@@ -1990,7 +2091,7 @@
     const maxItems = typeof limit === 'number' && limit > 0 ? limit : 3;
     const scored = (Array.isArray(members) ? members : [])
       .filter((m) => m && m.name && typeof m.score === 'number' && Number.isFinite(m.score))
-      .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+      .sort((a, b) => compareFits(a, b) || a.name.localeCompare(b.name));
     if (scored.length === 0) return '';
     const ordinals = ['1st', '2nd', '3rd', '4th', '5th'];
     return scored.slice(0, maxItems).map((m, idx) => {
@@ -2107,19 +2208,20 @@
           tier: scoreToTier(m.score),
           tags: Array.isArray(m.tags) ? m.tags : [],
           note: m.note || '',
+          favorite: Boolean(m.favorite),
           frameId: m.frameId || '',
         });
       }
     }
     return fits
-      .sort((a, b) => b.score - a.score || (b.date || '').localeCompare(a.date || '') || b.updatedAt - a.updatedAt)
+      .sort((a, b) => compareFits(a, b) || (b.date || '').localeCompare(a.date || '') || b.updatedAt - a.updatedAt)
       .slice(0, maxItems);
   }
 
   function findLastSameGroupSession(sessions, activeSession) {
     if (!activeSession || !activeSession.groupId) return null;
     const list = (Array.isArray(sessions) ? sessions : [])
-      .filter((s) => s && s.videoId !== activeSession.videoId && s.groupId === activeSession.groupId)
+      .filter((s) => s && videoOf(s.videoId) !== videoOf(activeSession.videoId) && s.groupId === activeSession.groupId)
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     return list[0] || null;
   }
@@ -2182,10 +2284,8 @@
         buckets.unrated.push(m);
       }
     }
-    for (const key of ['S', 'A', 'B', 'C', 'D']) {
-      buckets[key].sort((a, b) => b.score - a.score || (a.name || '').localeCompare(b.name || ''));
-    }
-    buckets.unrated.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    // Ties and unrated members keep the order they came in
+    for (const key of ['S', 'A', 'B', 'C', 'D']) buckets[key].sort(compareFits);
     return buckets;
   }
 
@@ -3330,7 +3430,7 @@
     const leftLabel = [
       settings.cardFooter ? settings.cardFooter.trim() : '',
       settings.handle ? `@${settings.handle.replace(/^@/, '')}` : '',
-      settings.showVideoUrlOnCard && session.videoId ? `https://youtu.be/${session.videoId}` : '',
+      settings.showVideoUrlOnCard && session.videoId ? `https://youtu.be/${videoOf(session.videoId)}` : '',
       (session.meta && session.meta.videoTitle) || '',
     ].filter(Boolean).join(' · ');
     const mvpLabel = stats.mvpNames.length > 0 ? `MVP: ${stats.mvpNames.join(', ')}` : 'MVP: —';
@@ -3491,7 +3591,7 @@
       show: meta.show || '',
       date: longDate(meta.date),
       era: normalizeEraBadge(settings.cardEraBadge),
-      credit: [settings.cardFooter ? settings.cardFooter.trim() : '', handle, settings.showVideoUrlOnCard && session.videoId ? `youtu.be/${session.videoId}` : ''].filter(Boolean).join(' · '),
+      credit: [settings.cardFooter ? settings.cardFooter.trim() : '', handle, settings.showVideoUrlOnCard && session.videoId ? `youtu.be/${videoOf(session.videoId)}` : ''].filter(Boolean).join(' · '),
       average: settings.showAverage && settings.showScores && stats.average !== null ? `Average ${stats.average.toFixed(1)}` : '',
       mvp: settings.showMvp && settings.showScores && stats.mvpNames.length ? `MVP ${stats.mvpNames.join(', ')}` : '',
       scoreOf: (m) => (settings.showScores && normalizeScore(m.score) !== null ? formatRatingDisplay(m.score, settings.ratingMode) : ''),
@@ -4154,7 +4254,7 @@
       ctx.fillStyle = theme.text;
       ctx.font = `700 20px ${FONT_STACK}`;
       ctx.textBaseline = 'top';
-      const cTitle = (s.meta && s.meta.song) || groupNames[s.groupId] || s.videoId;
+      const cTitle = [(s.meta && s.meta.song) || groupNames[s.groupId] || videoOf(s.videoId), outfitLabel(s)].filter(Boolean).join(' · ');
       ctx.fillText(truncateText(ctx, cTitle, colW - 24), cx + 12, cy + 10);
       ctx.fillStyle = theme.sub;
       ctx.font = `500 14px ${FONT_STACK}`;
@@ -4531,7 +4631,7 @@
     const leftLabel = [
       settings.cardFooter ? settings.cardFooter.trim() : '',
       settings.handle ? `@${settings.handle.replace(/^@/, '')}` : '',
-      settings.showVideoUrlOnCard && session.videoId ? `https://youtu.be/${session.videoId}` : '',
+      settings.showVideoUrlOnCard && session.videoId ? `https://youtu.be/${videoOf(session.videoId)}` : '',
       (session.meta && session.meta.videoTitle) || '',
     ].filter(Boolean).join(' · ');
     const mvpLabel = stats.mvpNames.length > 0 ? `MVP: ${stats.mvpNames.join(', ')}` : 'MVP: —';
@@ -4575,6 +4675,8 @@
   let activeVideoId = ''; // Video of the open session, '' when none is open
   let pageVideoId = ''; // Video on the page, which can move on while a session stays open
   let pageHasSaved = false;
+  let videoOutfits = []; // Session ids of the open video's outfits, in order
+  let addingOutfit = false;
   let loadToken = 0;
   let activeTab = 'session'; // 'session' | 'members' | 'library' | 'export' | 'settings'
   let drawerOpen = false;
@@ -4866,7 +4968,42 @@
     return changed;
   }
 
+  async function listOutfits(videoId) {
+    return (await SessionStore.listSessions()).filter((s) => videoOf(s.videoId) === videoOf(videoId) && !isUntouchedSession(s));
+  }
+
+  // Whether the video has a session worth offering, whichever outfit it is
+  async function hasSavedSession(videoId) {
+    return (await listOutfits(videoId)).length > 0;
+  }
+
+  // Starts a blank session for the same members, for when they change clothes in the video
+  async function addOutfit() {
+    if (!session || addingOutfit) return;
+    addingOutfit = true;
+    const from = session;
+    try {
+      if (dirtySave) await saveSessionNow(false);
+      const numbers = [...await listOutfits(from.videoId), from].map((s) => outfitNumber(s.videoId));
+      if (session !== from) return;
+      const next = createEmptySession(outfitId(from.videoId, Math.max(...numbers) + 1), { id: from.groupId, members: activeSessionMembers(from) }, {});
+      next.meta = JSON.parse(JSON.stringify(from.meta));
+      next.startedByUser = true;
+      await SessionStore.saveSessionWithRevision(next, 0, false);
+      if (session !== from) return;
+      activeTab = 'session';
+      await loadVideoSession(next.videoId);
+      logStatus(`${outfitLabel(next)} started. New captures go into it.`, 'ok');
+    } catch (err) {
+      logStatus(`Could not add an outfit: ${err.message}`, 'err');
+    } finally {
+      addingOutfit = false;
+    }
+  }
+
+  // With opts.latest, videoId is a video and its last changed outfit opens
   async function loadVideoSession(videoId, opts) {
+    const latest = Boolean(opts && opts.latest);
     const skipFlush = Boolean(opts && opts.skipFlush);
     const create = Boolean(opts && opts.create); // Only a button press creates a session
     if (skipFlush) {
@@ -4902,12 +5039,16 @@
 
     if (videoId) {
       let existing = null;
+      let outfits = [];
       try {
-        existing = await SessionStore.getSession(videoId);
+        outfits = await listOutfits(videoId);
+        existing = (latest && outfits[0]) || await SessionStore.getSession(videoId);
       } catch (err) {
         if (token === loadToken) logStatus(`Load session failed: ${err.message}`, 'err');
       }
       if (token !== loadToken) return; // A newer load took over
+      if (existing) videoId = existing.videoId;
+      videoOutfits = [...new Set([...outfits.map((s) => s.videoId), videoId])].sort((a, b) => outfitNumber(a) - outfitNumber(b));
       if (create) {
         session = existing || createEmptySession(videoId, null, {});
         session.startedByUser = true;
@@ -4931,7 +5072,7 @@
     let shown = false;
     const tryDetect = () => {
       if (activeVideoId !== videoId) return true;
-      const meta = readLiveVideoMeta(videoId);
+      const meta = readLiveVideoMeta(videoOf(videoId));
       if (meta && meta.title) {
         const parsed = parseVideoTitle(meta.title, meta.channel, rosters);
         Object.assign(parsed, chooseDate(parsed, meta.uploadDate, settings.dateSource));
@@ -4985,7 +5126,7 @@
   // Captures only go into a session the person opened for the video that is playing
   function readyToCapture() {
     const vid = currentPageVideoId();
-    if (session && vid === session.videoId) return true;
+    if (session && vid === videoOf(session.videoId)) return true;
     if (!vid) {
       logStatus('Open a YouTube watch or live video first.', 'warn');
       return false;
@@ -5322,7 +5463,7 @@
         : `Burst: ${shots.length} frames. Pick the ones to keep on the Session tab.`,
       'ok'
     );
-    if (currentPageVideoId() === vid && session && session.videoId === vid) {
+    if (currentPageVideoId() === videoOf(vid) && session && session.videoId === vid) {
       videoToast(memberName ? `${shots.length} frames for ${memberName}` : `${shots.length} frames ready to pick`);
       activeTab = 'session';
       cropMemberId = '';
@@ -5511,6 +5652,72 @@
   }
 
   let rateShowOriginal = false;
+  // Lets the children of a list be dragged into a new order. onDrop gets the ids in that order.
+  function makeSortable(list, onDrop) {
+    const items = () => Array.from(list.children);
+    const ids = () => items().map((node) => node.dataset.id);
+    let drag = null; // { node, id, startX, startY, grabX, grabY, before, moved }
+
+    // Moves the others around the dragged one, since moving that one would end its pointer capture
+    const place = (target, after) => {
+      const { node } = drag;
+      const rest = items().filter((n) => n !== node);
+      const at = rest.indexOf(target) + (after ? 1 : 0);
+      if (items().indexOf(node) === at) return;
+      rest.slice(0, at).forEach((n) => list.insertBefore(n, node));
+      rest.slice(at).forEach((n) => list.appendChild(n));
+    };
+    const follow = (e) => {
+      const { node } = drag;
+      node.style.transform = '';
+      const box = node.getBoundingClientRect();
+      node.style.transform = `translate(${e.clientX - drag.grabX - box.left}px, ${e.clientY - drag.grabY - box.top}px)`;
+    };
+    const finish = (keep) => {
+      if (!drag) return;
+      const { node, moved, before } = drag;
+      drag = null;
+      node.classList.remove('is-dragging');
+      node.style.transform = '';
+      if (!moved) return;
+      const after = ids();
+      if (keep && list.isConnected && after.join() !== before.join()) {
+        onDrop(after, node.dataset.id);
+        return;
+      }
+      before.forEach((id) => list.appendChild(items().find((n) => n.dataset.id === id)));
+    };
+
+    list.addEventListener('pointerdown', (e) => {
+      const node = items().find((n) => n.contains(e.target));
+      if (drag || !node || e.button !== 0 || e.target.closest('button')) return;
+      const box = node.getBoundingClientRect();
+      drag = { node, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, grabX: e.clientX - box.left, grabY: e.clientY - box.top, before: ids(), moved: false };
+      try { node.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    });
+    list.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      if (!drag.moved) {
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 4) return;
+        drag.moved = true;
+        drag.node.classList.add('is-dragging');
+      }
+      const over = items().find((n) => {
+        if (n === drag.node) return false;
+        const b = n.getBoundingClientRect();
+        return e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom;
+      });
+      if (over) {
+        const b = over.getBoundingClientRect();
+        place(over, e.clientX > b.left + b.width / 2);
+      }
+      follow(e);
+    });
+    list.addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.pointerId) finish(true); });
+    list.addEventListener('pointercancel', () => finish(false));
+    list.addEventListener('lostpointercapture', () => finish(false));
+  }
+
   let soloMemberId = ''; // Member shown by the 'One per member' card
   let rateFullFrame = false; // Show the whole photo in the rate view instead of the crop
 
@@ -5726,6 +5933,16 @@
     renderActiveTab();
   }
 
+  function makeFavoriteButton(member, onClick) {
+    const b = el('button', `btn sm fav-btn ${member.favorite ? 'is-fav' : ''}`, member.favorite ? '♥' : '♡');
+    b.type = 'button';
+    b.title = member.favorite ? 'Remove from favorites' : 'Mark as a favorite. Favorites win ties.';
+    b.setAttribute('aria-label', `Favorite ${member.name}`);
+    b.setAttribute('aria-pressed', String(Boolean(member.favorite)));
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
   function toggleTag(tag) {
     setRating((m) => {
       const cur = Array.isArray(m.tags) ? m.tags : [];
@@ -5745,6 +5962,7 @@
       if (member.score !== null) setRating((m) => { m.score = null; }, 'clear score');
     } else if (action.type === 'move') moveRate(action.by);
     else if (action.type === 'exit') closeRate();
+    else if (action.type === 'favorite') setRating((m) => { m.favorite = !m.favorite; }, 'favorite');
     else if (action.type === 'note') {
       const note = bodyEl.querySelector('.rate-note');
       if (note) note.focus();
@@ -6000,6 +6218,7 @@
     const nav = el('div', 'row rate-nav');
     nav.appendChild(button('', styled ? 'Previous' : '← Previous', () => moveRate(-1)));
     nav.appendChild(button('primary', styled ? 'Next' : 'Next →', () => moveRate(1)));
+    nav.appendChild(makeFavoriteButton(member, () => runRateAction({ type: 'favorite' })));
     if (member.frameId) {
       nav.appendChild(button('', 'Crop', () => {
         cropMemberId = rateMemberId;
@@ -6011,7 +6230,7 @@
     ctrlCol.appendChild(nav);
     if (styled) ctrlCol.appendChild(el('span', 'rate-progress', `${ratedTotal} / ${memberTotal} rated`));
     if (look === 'musicshow') ctrlCol.appendChild(makeRateMembers(token));
-    ctrlCol.appendChild(el('div', 'muted', '1–9 score, 0 is 10, . half point, S–D tier, letters tag, ← → member, N note, Esc done'));
+    ctrlCol.appendChild(el('div', 'muted', '1–9 score, 0 is 10, . half point, S–D tier, letters tag, ← → member, L favorite, N note, Esc done'));
     rateLayout.append(photoCol, ctrlCol);
     card.appendChild(rateLayout);
     bodyEl.appendChild(card);
@@ -6243,6 +6462,7 @@
     .btn.primary:hover { background: #7c3aed; }
     .btn.danger { background: #3f1d24; border-color: #7f1d1d; color: #fecaca; }
     .btn.danger:hover { background: #4f222c; border-color: #b91c1c; }
+    .fav-btn.is-fav, .drawer.look .fav-btn.is-fav { color: #f43f5e; border-color: #f43f5e; }
     .btn.gold { background: #78350f; border-color: #f59e0b; color: #fef3c7; }
     .btn.active { background: #5b21b6; border-color: #a78bfa; color: #f5f3ff; }
     .muted { color: #a1a1aa; font-size: 11px; }
@@ -6761,7 +6981,11 @@
       padding: 2px 5px;
       font-size: 10.5px;
       color: #f4f4f5;
+      cursor: grab;
+      user-select: none;
+      touch-action: none;
     }
+    .order-chip.is-dragging { cursor: grabbing; position: relative; z-index: 2; border-color: #a78bfa; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); }
     .chip-arrow {
       background: transparent;
       border: none;
@@ -7201,7 +7425,7 @@
   });
 
   function renderPageBar() {
-    const show = Boolean(session && pageVideoId && pageVideoId !== session.videoId);
+    const show = Boolean(session && pageVideoId && pageVideoId !== videoOf(session.videoId));
     pageBar.classList.toggle('hidden', !show);
     if (!show) return;
     const meta = readLiveVideoMeta(pageVideoId);
@@ -7889,7 +8113,7 @@
         if (meta && meta.title) c.appendChild(el('div', 'muted', meta.title));
         const startBtn = el('button', 'btn primary', 'Start new session');
         startBtn.type = 'button';
-        startBtn.addEventListener('click', () => loadVideoSession(currentPageVideoId(), { create: true }));
+        startBtn.addEventListener('click', () => loadVideoSession(currentPageVideoId(), { create: true, latest: true }));
         c.appendChild(startBtn);
         bodyEl.appendChild(c);
         return;
@@ -7916,7 +8140,7 @@
     // Session metadata card
     const metaCard = el('div', 'card');
     const metaTop = el('div', 'row-between');
-    metaTop.appendChild(el('strong', '', `Session · ${session.videoId}`));
+    metaTop.appendChild(el('strong', '', `Session · ${videoOf(session.videoId)}`));
     const metaBadges = el('div', 'row');
     const pinBtn = el('button', `btn sm ${session.pinned ? 'gold' : ''}`, session.pinned ? 'Pinned' : 'Pin');
     pinBtn.type = 'button';
@@ -7938,6 +8162,24 @@
     metaBadges.appendChild(finBtn);
     metaTop.appendChild(metaBadges);
     metaCard.appendChild(metaTop);
+
+    const outfitRow = el('div', 'row outfit-row');
+    if (videoOutfits.length > 1) {
+      for (const id of videoOutfits) {
+        const active = id === session.videoId;
+        const b = el('button', `btn sm ${active ? 'active' : ''}`, `Outfit ${outfitNumber(id)}`);
+        b.type = 'button';
+        if (active) b.setAttribute('aria-current', 'true');
+        else b.addEventListener('click', () => loadVideoSession(id));
+        outfitRow.appendChild(b);
+      }
+    }
+    const addOutfitBtn = el('button', 'btn sm', '+ New outfit');
+    addOutfitBtn.type = 'button';
+    addOutfitBtn.title = 'Rate another outfit from this video, with its own photos and scores';
+    addOutfitBtn.addEventListener('click', addOutfit);
+    outfitRow.appendChild(addOutfitBtn);
+    metaCard.appendChild(outfitRow);
 
     const makeMetaLabel = (labelText, key) => {
       const lbl = el('label', 'field', '');
@@ -8103,7 +8345,7 @@
     dlStageBtn.disabled = session.staging.length === 0;
     dlStageBtn.addEventListener('click', () => runSave(dlStageBtn, () => {
       const staged = new Set(session.staging.map((x) => x.frameId));
-      const name = ['kpop-fit-staging', (session.meta && session.meta.song) || session.videoId, today()].join('-');
+      const name = ['kpop-fit-staging', (session.meta && session.meta.song) || videoOf(session.videoId), today()].join('-');
       return savePictures(() => loadCaptureRows((f) => staged.has(f.id)), name);
     }));
     const burstBtn = el('button', 'btn sm', 'Burst (\\)');
@@ -8197,7 +8439,7 @@
     sortBtn.type = 'button';
     sortBtn.addEventListener('click', () => {
       pushUndo('sort by score', session);
-      session.order.sort((a, b) => (session.members[b]?.score ?? -1) - (session.members[a]?.score ?? -1));
+      session.order.sort((a, b) => compareFits(session.members[a] || {}, session.members[b] || {}));
       scheduleSave();
       renderActiveTab();
     });
@@ -8207,10 +8449,10 @@
       const r = getRosterById(session.groupId);
       if (!r) return;
       pushUndo('roster order', session);
-      const idxMap = new Map(r.members.map((m, i) => [m.name.toLowerCase(), i]));
+      const idxMap = new Map(r.members.map((m, i) => [m.name, i]));
       session.order.sort((a, b) => {
-        const na = session.members[a]?.name?.toLowerCase() || '';
-        const nb = session.members[b]?.name?.toLowerCase() || '';
+        const na = linkedName(session.members[a]?.name, r);
+        const nb = linkedName(session.members[b]?.name, r);
         const ia = idxMap.has(na) ? idxMap.get(na) : 999;
         const ib = idxMap.has(nb) ? idxMap.get(nb) : 999;
         return ia - ib;
@@ -8322,6 +8564,12 @@
       nameRow.appendChild(nameWrap);
 
       const metaBtns = el('div', 'member-meta-actions');
+      metaBtns.appendChild(makeFavoriteButton(m, () => {
+        pushUndo(`favorite ${m.name}`, session);
+        m.favorite = !m.favorite;
+        scheduleSave();
+        renderActiveTab();
+      }));
       const upBtn = el('button', 'btn sm', '↑');
       upBtn.type = 'button';
       upBtn.title = 'Move member up';
@@ -8589,8 +8837,8 @@
 
     // One click adds a group member who isn't in the session
     const group = getRosterById(session.groupId);
-    const present = new Set(session.order.map((id) => session.members[id]?.name?.toLowerCase()));
-    const absent = group ? group.members.filter((rm) => !present.has(rm.name.toLowerCase())) : [];
+    const present = new Set(session.order.map((id) => linkedName(session.members[id]?.name, group)));
+    const absent = group ? group.members.filter((rm) => !present.has(rm.name)) : [];
     if (absent.length && session.order.length < MAX_MEMBERS) {
       const quickRow = el('div', 'row quick-add');
       quickRow.appendChild(el('span', 'muted', 'Add:'));
@@ -8643,7 +8891,7 @@
   }
 
   // --- Tab: Members (Roster Manager) ---
-  function renderMembersTab() {
+  function renderMembersTab(token) {
     if (!editRosterId || !getRosterById(editRosterId)) editRosterId = rosters[0] ? rosters[0].id : '';
 
     const picker = el('div', 'card');
@@ -8735,9 +8983,26 @@
         mInp.value = rm.name;
         mInp.style.flex = '1';
         mInp.addEventListener('change', () => {
-          rm.name = mInp.value.trim() || rm.name;
-          mInp.value = rm.name;
+          const old = rm.name;
+          rm.name = mInp.value.trim() || old;
+          rm.aliases = (rm.aliases || []).filter((a) => nameKey(a) !== nameKey(rm.name));
+          // Sessions saved under the old name stay with this member
+          if (!/^Member \d+$/.test(old) && addAlias(cur, rm, old)) logStatus(`"${old}" now counts as ${rm.name}. Clear it under "Also spelled" if they are different people.`, 'info');
           RosterStore.saveRosters(rosters);
+          renderActiveTab();
+        });
+        const aliasInp = document.createElement('input');
+        aliasInp.type = 'text';
+        aliasInp.value = (rm.aliases || []).join(', ');
+        aliasInp.placeholder = 'Also spelled…';
+        aliasInp.title = 'Other spellings of this name, separated by commas. History counts them as the same person.';
+        aliasInp.setAttribute('aria-label', `Other spellings of ${rm.name}`);
+        aliasInp.style.flex = '1';
+        aliasInp.addEventListener('change', () => {
+          rm.aliases = [];
+          for (const name of aliasInp.value.split(',')) addAlias(cur, rm, name);
+          RosterStore.saveRosters(rosters);
+          renderActiveTab();
         });
         const up = el('button', 'btn sm', '↑');
         up.type = 'button';
@@ -8767,6 +9032,7 @@
           renderActiveTab();
         });
         mRow.appendChild(mInp);
+        mRow.appendChild(aliasInp);
         mRow.appendChild(up);
         mRow.appendChild(dn);
         mRow.appendChild(del);
@@ -8786,6 +9052,33 @@
     }
     const [pickerCol, ioCol] = addSplit('even');
     pickerCol.appendChild(picker);
+
+    // Spellings in saved sessions that match nobody in the group
+    if (cur && cur.members.length) {
+      const linkCard = el('div', 'card');
+      SessionStore.listSessions().then((all) => {
+        const names = token === renderToken ? unlinkedNames(all.filter((s) => !isUntouchedSession(s)), cur) : [];
+        if (!names.length) return;
+        linkCard.appendChild(el('strong', '', 'Names to link'));
+        linkCard.appendChild(el('div', 'muted', `Your ${cur.name} sessions use these names, but nobody in the group has them. Pick who each one is, and History counts them as one person.`));
+        for (const name of names) {
+          const row = el('label', 'field', name);
+          const pick = document.createElement('select');
+          pick.appendChild(new Option('Not linked', ''));
+          cur.members.forEach((m, i) => pick.appendChild(new Option(m.name, String(i))));
+          pick.addEventListener('change', () => {
+            const member = pick.value !== '' && cur.members[Number(pick.value)];
+            if (!member || !addAlias(cur, member, name)) return;
+            RosterStore.saveRosters(rosters);
+            logStatus(`Linked "${name}" to ${member.name}.`, 'ok');
+            renderActiveTab();
+          });
+          row.appendChild(pick);
+          linkCard.appendChild(row);
+        }
+        pickerCol.appendChild(linkCard);
+      }).catch((err) => logStatus(`Could not check names: ${err.message}`, 'warn'));
+    }
 
     // JSON Import/Export
     const ioCard = el('div', 'card');
@@ -8825,6 +9118,7 @@
                   .map((m) => ({
                     id: typeof m.id === 'string' && m.id.trim() ? m.id.trim() : genId('rm'),
                     name: m.name.trim(),
+                    ...(Array.isArray(m.aliases) ? { aliases: m.aliases.map((a) => String(a).trim()).filter(Boolean) } : {}),
                   }))
               : [],
           }));
@@ -8874,17 +9168,22 @@
     const byVideo = new Map(sessions.map((s) => [s.videoId, s]));
     // The open session may have edits that aren't saved yet
     if (session) byVideo.set(session.videoId, session);
+    // A capture can be used by another outfit than the one it was taken for
+    const byFrame = new Map();
+    for (const s of byVideo.values()) {
+      for (const x of [...(s.staging || []), ...activeSessionMembers(s)]) if (x && x.frameId) byFrame.set(x.frameId, s);
+    }
     return frames
       .filter(wanted)
       .map((f) => {
-        const s = byVideo.get(f.videoId) || null;
+        const s = byFrame.get(f.id) || byVideo.get(f.videoId) || null;
         const roster = s ? getRosterById(s.groupId) : null;
         return { size: f.size, createdAt: f.createdAt, details: describeCapture(f, s, roster ? roster.name : '') };
       });
   }
 
   function inLibraryScope(f) {
-    return libraryScope === 'all' || f.videoId === (pageVideoId || activeVideoId);
+    return libraryScope === 'all' || videoOf(f.videoId) === videoOf(pageVideoId || activeVideoId);
   }
 
   function captureFilename(d, blob) {
@@ -9066,7 +9365,7 @@
   function buildEnhanceFolderName(sess, groupName) {
     const g = groupName || 'kpop';
     const d = (sess && sess.meta && sess.meta.date) || new Date().toISOString().slice(0, 10);
-    return sanitizeFilename(`kfr-enhance-${g}_${d}`);
+    return sanitizeFilename([`kfr-enhance-${g}_${d}`, outfitLabel(sess)].filter(Boolean).join('_'));
   }
 
   function buildEnhanceManifest(sess, groupName, items) {
@@ -9192,7 +9491,7 @@
       const file = `${String(idx + 1).padStart(2, '0')}_${sanitizeFilename(m.name)}.${ext}`;
       const t = Number.isFinite(rec.time) ? Number(rec.time.toFixed(3)) : 0;
       const videoUrlAtTime = sess.videoId
-        ? `https://www.youtube.com/watch?v=${encodeURIComponent(sess.videoId)}&t=${Math.floor(t)}s`
+        ? `${watchUrl(sess.videoId)}&t=${Math.floor(t)}s`
         : '';
       items.push({
         role: 'member',
@@ -9221,7 +9520,7 @@
         const rawT = Number.isFinite(rec.time) ? rec.time : (Number.isFinite(st.time) ? st.time : 0);
         const t = Number(rawT.toFixed(3));
         const videoUrlAtTime = sess.videoId
-          ? `https://www.youtube.com/watch?v=${encodeURIComponent(sess.videoId)}&t=${Math.floor(t)}s`
+          ? `${watchUrl(sess.videoId)}&t=${Math.floor(t)}s`
           : '';
         items.push({
           role: 'staging',
@@ -9810,7 +10109,7 @@
       }
 
       const updateBulkBtn = () => {
-        const selectedVid = libraryScope === 'video' ? (pageVideoId || activeVideoId || '') : delVideoSel.value;
+        const selectedVid = libraryScope === 'video' ? videoOf(pageVideoId || activeVideoId) : delVideoSel.value;
         const targetIds = libraryScope === 'video'
           ? unlinked.map((x) => x.details.id)
           : (selectedVid && byVideo.has(selectedVid) ? byVideo.get(selectedVid).ids : unlinked.map((x) => x.details.id));
@@ -9853,7 +10152,7 @@
       updateBulkBtn();
 
       bulkDelBtn.addEventListener('click', () => {
-        const selectedVid = libraryScope === 'video' ? (pageVideoId || activeVideoId || '') : delVideoSel.value;
+        const selectedVid = libraryScope === 'video' ? videoOf(pageVideoId || activeVideoId) : delVideoSel.value;
         const targetIds = libraryScope === 'video'
           ? unlinked.map((x) => x.details.id)
           : (selectedVid && byVideo.has(selectedVid) ? byVideo.get(selectedVid).ids : unlinked.map((x) => x.details.id));
@@ -9912,17 +10211,17 @@
     const title = el('div', '', d.member || (d.place === 'staging' ? 'In staging' : 'Unassigned'));
     item.appendChild(title);
     const placeLabel = d.place === 'member' ? 'In session' : d.place === 'staging' ? 'In staging' : 'Unused';
-    const sub = el('div', 'muted', [d.group, d.song, formatTime(d.time), placeLabel].filter(Boolean).join(' · '));
+    const sub = el('div', 'muted', [d.group, d.song, outfitLabel({ videoId: d.sessionId }), formatTime(d.time), placeLabel].filter(Boolean).join(' · '));
     sub.title = d.videoTitle || d.videoId;
     item.appendChild(sub);
 
     const acts = el('div', 'row');
-    if (d.place === 'library' && session && d.videoId === session.videoId) {
+    if (d.place === 'library' && session && d.videoId === videoOf(session.videoId)) {
       const useBtn = el('button', 'btn sm', '+ Staging');
       useBtn.type = 'button';
       useBtn.title = 'Put this capture back in the staging strip';
       useBtn.addEventListener('click', () => {
-        if (!session || session.videoId !== d.videoId) return;
+        if (!session || videoOf(session.videoId) !== d.videoId) return;
         if (session.staging.some((x) => x.frameId === d.id)) return;
         pushUndo('restore from Library', session);
         session.staging.unshift({ frameId: d.id, time: d.time });
@@ -9938,7 +10237,7 @@
       const openSessBtn = el('button', 'btn sm', 'Open');
       openSessBtn.type = 'button';
       openSessBtn.title = 'Open the session using this picture';
-      openSessBtn.addEventListener('click', () => openSavedSession(d.videoId));
+      openSessBtn.addEventListener('click', () => openSavedSession(d.sessionId));
       acts.appendChild(openSessBtn);
     }
     const del = el('button', 'btn sm danger', '×');
@@ -9963,7 +10262,7 @@
 
   // --- Tab: Sessions (find and reopen earlier ones) ---
   const SESSION_PAGE = 30;
-  const sessionQuery = { text: '', group: '', member: '', tag: '', minScore: '' };
+  const sessionQuery = { text: '', group: '', member: '', tag: '', minScore: '', favorite: '' };
   let sessionLimit = SESSION_PAGE;
 
   async function openSavedSession(videoId) {
@@ -9975,10 +10274,9 @@
     }
     await loadVideoSession(videoId);
     // The bar offers a way back to the video that is playing
-    if (pageVideoId && pageVideoId !== videoId) {
+    if (pageVideoId && pageVideoId !== videoOf(videoId)) {
       try {
-        const playing = await SessionStore.getSession(pageVideoId);
-        pageHasSaved = Boolean(playing && !isUntouchedSession(playing));
+        pageHasSaved = await hasSavedSession(pageVideoId);
       } catch (_) {
         // Starting a session reports storage problems
       }
@@ -10017,9 +10315,9 @@
     for (const id of keptIds) {
       const frame = await SessionStore.getFrame(id);
       if (!frame) continue;
-      const { group, song, show, date, videoTitle, member, score, tags, note, crop } =
+      const { group, song, show, date, videoTitle, member, score, tags, note, favorite, crop } =
         describeCapture(frame, stored, roster ? roster.name : '');
-      await SessionStore.updateFrameInfo(id, { group, song, show, date, videoTitle, member, score, tags, note, crop });
+      await SessionStore.updateFrameInfo(id, { group, song, show, date, videoTitle, member, score, tags, note, favorite, crop });
     }
     await SessionStore.deleteSession(s.videoId);
     await SessionStore.deleteFrames(removeIds);
@@ -10027,7 +10325,7 @@
     if (keptIds.length > 0) logStatus(`Session deleted. ${keptIds.length} image(s) kept in the Library.`, 'info');
     const isActive = s.videoId === activeVideoId;
     await cleanUpStorage(isActive ? '' : activeVideoId, isActive ? undefined : collectUndoFrameIds());
-    if (isActive) await loadVideoSession(pageVideoId, { skipFlush: true });
+    if (isActive) await loadVideoSession(pageVideoId, { skipFlush: true, latest: true });
     else renderActiveTab();
   }
 
@@ -10035,7 +10333,7 @@
     const item = el('div', 'card session-item');
     const roster = getRosterById(s.groupId);
     const meta = s.meta || {};
-    const title = [roster ? roster.name : '', meta.song].filter(Boolean).join(' · ') || meta.videoTitle || s.videoId;
+    const title = [[roster ? roster.name : '', meta.song].filter(Boolean).join(' · ') || meta.videoTitle || videoOf(s.videoId), outfitLabel(s)].filter(Boolean).join(' · ');
     const head = el('div', 'row-between');
     head.appendChild(el('strong', '', title));
     head.appendChild(el('span', 'muted', [s.pinned ? '📌 Pinned' : '', s.status === 'finalized' ? '✓ Finalized' : ''].filter(Boolean).join(' ')));
@@ -10061,7 +10359,7 @@
           tile.appendChild(img);
         }
         const score = m.score === null ? '' : ` ${formatRatingDisplay(m.score, settings.ratingMode)}`;
-        tile.appendChild(el('div', 'muted', `${m.name}${score}`));
+        tile.appendChild(el('div', 'muted', `${m.name}${score}${m.favorite ? ' ♥' : ''}`));
         strip.appendChild(tile);
       }
       item.appendChild(strip);
@@ -10074,7 +10372,7 @@
     const watch = document.createElement('a');
     watch.className = 'btn sm';
     watch.textContent = 'Video ↗';
-    watch.href = `https://www.youtube.com/watch?v=${encodeURIComponent(s.videoId)}`;
+    watch.href = watchUrl(s.videoId);
     watch.target = '_blank';
     watch.rel = 'noopener';
     watch.style.textDecoration = 'none';
@@ -10120,7 +10418,7 @@
     SessionStore.listSessions().then((all) => {
       if (token !== renderToken) return;
       loadingCard.remove();
-      const rows = all.filter((s) => !isUntouchedSession(s));
+      const rows = linkSessionNames(all.filter((s) => !isUntouchedSession(s)), rosters);
       if (historySubTab === 'stats') {
         renderHistoryStats(rows, groupNames, token);
       } else if (historySubTab === 'compare') {
@@ -10197,6 +10495,7 @@
     addFilter('member', 'Member', sorted(members.map((m) => m.name)).map((n) => [n, n]));
     addFilter('tag', 'Tag', sorted(members.flatMap((m) => m.tags || [])).map((t) => [t, t]));
     addFilter('minScore', 'Score at least', [9.5, 9, 8.5, 8, 7, 6].map((n) => [String(n), String(n)]));
+    addFilter('favorite', 'Favorites', [['yes', 'Only favorites']]);
     renderList();
   }
 
@@ -10449,7 +10748,7 @@
                 el('span', 'muted', fit.date || '')
               );
               tile.appendChild(sHead);
-              tile.appendChild(el('div', 'muted', fit.song || fit.show || fit.videoId));
+              tile.appendChild(el('div', 'muted', [fit.song || fit.show || videoOf(fit.videoId), outfitLabel(fit), fit.favorite ? '♥' : ''].filter(Boolean).join(' · ')));
               const openFit = el('button', 'btn sm', 'Open');
               openFit.type = 'button';
               openFit.addEventListener('click', (e) => {
@@ -10488,7 +10787,7 @@
     const picker = el('div', 'cmp-picker');
     const byId = new Map(rows.map((s) => [s.videoId, s]));
     for (const s of rows) {
-      const label = [(s.meta && s.meta.song) || groupNames[s.groupId] || s.videoId, s.meta && s.meta.date].filter(Boolean).join(' · ');
+      const label = [(s.meta && s.meta.song) || groupNames[s.groupId] || videoOf(s.videoId), outfitLabel(s), s.meta && s.meta.date].filter(Boolean).join(' · ');
       const active = compareIds.includes(s.videoId);
       const chip = el('button', `cmp-chip ${active ? 'active' : ''}`, label);
       chip.type = 'button';
@@ -10528,7 +10827,7 @@
     copyCmp.type = 'button';
     copyCmp.addEventListener('click', () => {
       const lines = selected.map((s) => {
-        const title = [groupNames[s.groupId] || '', (s.meta && s.meta.song) || s.videoId, s.meta && s.meta.show, s.meta && s.meta.date].filter(Boolean).join(' · ');
+        const title = [groupNames[s.groupId] || '', (s.meta && s.meta.song) || videoOf(s.videoId), outfitLabel(s), s.meta && s.meta.show, s.meta && s.meta.date].filter(Boolean).join(' · ');
         const ms = (s.order || []).map((id) => s.members[id]).filter(Boolean)
           .filter((m) => !compareMemberFilter || m.name === compareMemberFilter);
         const body = ms.map((m) => `  - ${m.name}: ${m.score !== null && typeof m.score === 'number' ? `${m.score.toFixed(1)} (${scoreToTier(m.score)})` : '—'}${(m.tags || []).length ? ` [${m.tags.join(', ')}]` : ''}`).join('\n');
@@ -10560,7 +10859,7 @@
       try {
         const canvas = await renderCompareCard(selected, groupNames, compareMemberFilter, settings);
         const blob = await canvasToBlob(canvas, 'image/png', 1);
-        const namePart = compareMemberFilter || selected.map((s) => (s.meta && s.meta.song) || s.videoId).join('_vs_');
+        const namePart = compareMemberFilter || selected.map((s) => [(s.meta && s.meta.song) || videoOf(s.videoId), outfitLabel(s)].filter(Boolean).join(' ')).join('_vs_');
         const fname = `${sanitizeFilename(`compare_${namePart}`)}.png`;
         try {
           const folder = await openDestination();
@@ -10621,7 +10920,7 @@
     headRow.style.gridTemplateColumns = columns;
     for (const s of selected) {
       const hdr = el('div', 'cmp-hdr');
-      hdr.appendChild(el('strong', '', (s.meta && s.meta.song) || groupNames[s.groupId] || s.videoId));
+      hdr.appendChild(el('strong', '', [(s.meta && s.meta.song) || groupNames[s.groupId] || videoOf(s.videoId), outfitLabel(s)].filter(Boolean).join(' · ')));
       hdr.appendChild(el('div', 'muted', [s.meta && s.meta.show, s.meta && s.meta.date].filter(Boolean).join(' · ') || '—'));
       headRow.appendChild(hdr);
     }
@@ -11092,12 +11391,13 @@
     // Quick member order strip right beside the live preview
     if (session.order.length > 1) {
       const ordWrap = el('div', 'field');
-      ordWrap.appendChild(el('span', 'muted', 'Quick order'));
+      ordWrap.appendChild(el('span', 'muted', 'Quick order: drag a name to move it'));
       const chips = el('div', 'order-chips');
       session.order.forEach((mid, idx) => {
         const m = session.members[mid];
         if (!m) return;
         const chip = el('span', 'order-chip');
+        chip.dataset.id = mid;
         const left = el('button', 'chip-arrow', '←');
         left.type = 'button';
         left.disabled = idx === 0;
@@ -11123,7 +11423,15 @@
         chip.append(left, el('span', 'chip-idx', String(idx + 1)), el('span', '', m.name), right);
         chips.appendChild(chip);
       });
+      makeSortable(chips, (ids, movedId) => {
+        pushUndo(`Move ${session.members[movedId] ? session.members[movedId].name : 'member'}`, session);
+        session.order = reorderIds(session.order, ids);
+        scheduleSave();
+        renderActiveTab();
+      });
       ordWrap.appendChild(chips);
+      const isRanked = settings.cardLayout === 'tierlist' || (RANKED_LAYOUTS.includes(settings.cardLayout) && !isSolo && settings.showScores);
+      if (isRanked) ordWrap.appendChild(el('span', 'muted', 'This card goes by score, so your order only settles ties.'));
       ctrl.appendChild(ordWrap);
     }
 
@@ -11152,7 +11460,7 @@
       const r = getRosterById(session.groupId);
       const shape = settings.cardAspect.replace(':', 'x');
       const layoutTag = settings.cardLayout === 'tierlist' ? 'tierlist' : isLook ? [settings.cardLayout, hasSizes && isSharp && 'big', isSolo && (memberName || (session.members[soloMemberId] || {}).name), settings.cardLayout !== 'frames' && shape].filter(Boolean).join('_') : shape;
-      const base = [r ? r.name : 'kpop', session.meta && session.meta.song, session.meta && session.meta.date, layoutTag].filter(Boolean).join('_');
+      const base = [r ? r.name : 'kpop', session.meta && session.meta.song, outfitLabel(session), session.meta && session.meta.date, layoutTag].filter(Boolean).join('_');
       return `${sanitizeFilename(base)}.png`;
     };
 
@@ -11218,13 +11526,14 @@
         const rec = m.frameId ? await SessionStore.getFrame(m.frameId) : null;
         const t = rec && Number.isFinite(rec.time) ? Number(rec.time.toFixed(3)) : null;
         const urlAt = t !== null && sess.videoId
-          ? `https://www.youtube.com/watch?v=${encodeURIComponent(sess.videoId)}&t=${Math.floor(t)}s`
+          ? `${watchUrl(sess.videoId)}&t=${Math.floor(t)}s`
           : '';
         members.push({
           index: idx + 1,
           memberId: mid,
           name: m.name,
           score: m.score,
+          favorite: Boolean(m.favorite),
           tier: scoreToTier(m.score),
           tags: Array.isArray(m.tags) ? m.tags : [],
           notes: m.note || '',
@@ -11248,21 +11557,22 @@
           time: t,
           timestamp: t !== null ? formatTime(t) : '',
           videoUrlAtTime: t !== null && sess.videoId
-            ? `https://www.youtube.com/watch?v=${encodeURIComponent(sess.videoId)}&t=${Math.floor(t)}s`
+            ? `${watchUrl(sess.videoId)}&t=${Math.floor(t)}s`
             : '',
         });
       }
       const payload = {
         schema: 'kfr-export/1',
         exportedAt: new Date().toISOString(),
-        videoId: sess.videoId || '',
-        videoUrl: sess.videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(sess.videoId)}` : '',
+        videoId: videoOf(sess.videoId),
+        outfit: outfitNumber(sess.videoId),
+        videoUrl: sess.videoId ? watchUrl(sess.videoId) : '',
         group: groupName,
         meta: sess.meta || {},
         members,
         staging,
       };
-      const base = [groupName || 'kpop', sess.meta && sess.meta.song, sess.meta && sess.meta.date, 'data'].filter(Boolean).join('_');
+      const base = [groupName || 'kpop', sess.meta && sess.meta.song, outfitLabel(sess), sess.meta && sess.meta.date, 'data'].filter(Boolean).join('_');
       return { blob: new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename: `${sanitizeFilename(base)}.json` };
     };
 
@@ -11868,7 +12178,7 @@
         rosters = RosterStore.getRosters();
         settings = RosterStore.getSettings();
         clearThumbCache();
-        await loadVideoSession(activeVideoId || pageVideoId, { skipFlush: true });
+        await loadVideoSession(activeVideoId || pageVideoId, { skipFlush: true, latest: !activeVideoId });
         logStatus(`Backup restored (${res.sessionCount} sessions, ${res.frameCount} images).`, 'ok');
         renderActiveTab();
       } catch (err) {
@@ -11920,7 +12230,7 @@
     clearChildren(bodyEl);
     if (activeTab === 'session') renderSessionTab(token);
     else if (activeTab === 'sessions') renderSessionsTab(token);
-    else if (activeTab === 'members') renderMembersTab();
+    else if (activeTab === 'members') renderMembersTab(token);
     else if (activeTab === 'library') renderLibraryTab(token);
     else if (activeTab === 'export') renderExportTab(token);
     else if (activeTab === 'settings') renderSettingsTab(token);
@@ -11936,7 +12246,7 @@
 
   // --- Wire UI Events ---
   addListener(pillBtn, 'click', () => toggleDrawer(true));
-  addListener(pageBarBtn, 'click', () => loadVideoSession(currentPageVideoId(), { create: !pageHasSaved }));
+  addListener(pageBarBtn, 'click', () => loadVideoSession(currentPageVideoId(), { create: !pageHasSaved, latest: true }));
   addListener(wideBtn, 'click', () => resizePopoutTo('wide'));
   addListener(maxBtn, 'click', () => resizePopoutTo('max'));
   addListener(popoutBtn, 'click', () => {
@@ -12065,7 +12375,7 @@
       const slotIndex = Number(slotMatch[1]) - 1;
       const vid = currentPageVideoId();
       if (!vid) return;
-      const ready = session && session.videoId === vid;
+      const ready = session && videoOf(session.videoId) === vid;
       if (ready && (!session.order[slotIndex] || !session.members[session.order[slotIndex]])) return;
       event.preventDefault();
       event.stopPropagation();
@@ -12090,7 +12400,7 @@
     pageVideoId = vid;
     pageHasSaved = false;
     if (!session) {
-      loadVideoSession(vid);
+      loadVideoSession(vid, { latest: true });
       // The title can arrive after the page does
       for (const ms of [600, 1800]) {
         trackTimeout(() => {
@@ -12101,10 +12411,10 @@
     }
     flushPendingSave();
     renderPageBar();
-    if (!vid || vid === session.videoId) return;
+    if (!vid || vid === videoOf(session.videoId)) return;
     try {
-      const existing = await SessionStore.getSession(vid);
-      if (pageVideoId === vid) pageHasSaved = Boolean(existing && !isUntouchedSession(existing));
+      const saved = await hasSavedSession(vid);
+      if (pageVideoId === vid) pageHasSaved = saved;
     } catch (_) {
       // Starting a session reports storage problems
     }
