@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      2.8.0
+// @version      2.8.1
 // @description  Local-first K-pop outfit rater for YouTube watch and live pages: capture portraits, crop, rate, annotate, and export summary cards.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '2.8.0'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '2.8.1'; // Shown in the panel; keep in step with @version
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
   const DB_VERSION = 1;
@@ -1340,6 +1340,15 @@
     return solveGrid(Math.max(1, count), settings.cardAspect, settings.cardColumns).tileAspect;
   }
 
+  // The shape the cropper should use for one member, counting only members the card shows
+  function memberPhotoAspect(session, settings, memberId) {
+    const visible = session.order
+      .map((id) => (session.members[id] ? { ...session.members[id], id } : null))
+      .filter((m) => m && (settings.includeMissing || m.frameId));
+    const top = rankMembers(visible, settings.showScores)[0];
+    return cardPhotoAspect(settings, visible.length, Boolean(top && top.member.id === memberId));
+  }
+
   // =========================================================================
   // 5. Crop Math (Pure — shared by Cropper & Renderer)
   // =========================================================================
@@ -1971,6 +1980,14 @@
     }
     const keys = [...new Set([...columns].reverse().flatMap((col) => col.map((x) => x.key)))];
     return keys.map((key) => lookups.map((l) => l.get(key) || null));
+  }
+
+  // Score change from the column to the left. Rows matched by position can hold different members.
+  function compareCellDelta(row, col) {
+    const prev = col > 0 ? row[col - 1] : null;
+    const m = row[col];
+    const nameOf = (x) => String(x.name || '').trim().toLowerCase();
+    return prev && m && nameOf(prev) === nameOf(m) ? formatScoreDelta(prev.score, m.score) : null;
   }
 
   function normalizeAccentFrame(val) {
@@ -3356,9 +3373,13 @@
         const tctx = tiny.getContext('2d', { willReadFrequently: true });
         if (tctx) {
           const im = images.get(best.member.id);
-          const sr = sourceRect(im.naturalWidth, im.naturalHeight, 1, best.member.crop);
-          tctx.drawImage(im, sr.sx, sr.sy, sr.sw, sr.sh, 0, 0, 40, 40);
-          hue = dominantHue(tctx.getImageData(0, 0, 40, 40).data);
+          const iw = im.naturalWidth || im.width;
+          const ih = im.naturalHeight || im.height;
+          if (iw > 0 && ih > 0) {
+            const sr = sourceRect(iw, ih, 1, best.member.crop);
+            tctx.drawImage(im, sr.sx, sr.sy, sr.sw, sr.sh, 0, 0, 40, 40);
+            hue = dominantHue(tctx.getImageData(0, 0, 40, 40).data);
+          }
         }
       }
     }
@@ -3754,7 +3775,9 @@
           if (rec && rec.blob instanceof Blob) {
             imgMap.set(fid, await loadImageFromBlob(rec.blob));
           }
-        } catch (_) {}
+        } catch (_) {
+          // Leave missing -> placeholder
+        }
       })
     );
 
@@ -3763,13 +3786,6 @@
       const s = list[c];
       const cx = margin + c * (colW + gap);
       const cy = headerH;
-      const prevScores = c > 0
-        ? new Map(
-            Object.values(list[c - 1].members || {})
-              .filter((pm) => pm && pm.name)
-              .map((pm) => [pm.name, pm.score])
-          )
-        : null;
 
       // Column header card
       roundRectPath(ctx, cx, cy, colW, colHdrH - 10, 14);
@@ -3829,10 +3845,8 @@
 
         if (typeof m.score === 'number' && Number.isFinite(m.score)) {
           let scoreLine = `${m.score.toFixed(1)} (${tier})`;
-          if (prevScores && prevScores.has(m.name)) {
-            const d = formatScoreDelta(prevScores.get(m.name), m.score);
-            if (d) scoreLine += `  ${d.text}`;
-          }
+          const d = compareCellDelta(rows[r], c);
+          if (d) scoreLine += `  ${d.text}`;
           ctx.fillStyle = tier === 'S' ? (theme.isLight ? theme.mvp : '#fde047') : theme.accent;
           ctx.font = `700 15px ${FONT_STACK}`;
           ctx.fillText(truncateText(ctx, scoreLine, iw), ix, ry + 42);
@@ -4048,7 +4062,9 @@
           if (rec && rec.blob instanceof Blob) {
             imageMap.set(m.id, await loadImageFromBlob(rec.blob));
           }
-        } catch (_) {}
+        } catch (_) {
+          // Leave missing -> placeholder
+        }
       })
     );
 
@@ -4282,10 +4298,10 @@
   }
 
   // For edits that arrive in small steps (typing, dragging): one entry covers the whole run
-  function pushUndoOnce(key, label, before) {
+  function pushUndoOnce(key, label) {
     const top = undoStack[undoStack.length - 1];
     if (top && top.key === key) return;
-    undoStack.push({ key, label, snapshot: before || JSON.stringify(session) });
+    undoStack.push({ key, label, snapshot: JSON.stringify(session) });
     if (undoStack.length > 25) undoStack.shift();
     updateUndoButton();
   }
@@ -5404,9 +5420,11 @@
     img.addEventListener('load', () => {
       const w = img.naturalWidth;
       const h = img.naturalHeight;
+      if (!(w > 0 && h > 0 && aspect > 0)) return;
       const r = full
         ? { sx: Math.min(0, (w - h * aspect) / 2), sy: Math.min(0, (h - w / aspect) / 2), sw: Math.max(w, h * aspect), sh: Math.max(h, w / aspect) }
         : sourceRect(w, h, aspect, crop);
+      if (!(r.sw > 0 && r.sh > 0)) return;
       img.style.width = `${(w / r.sw) * 100}%`;
       img.style.height = `${(h / r.sh) * 100}%`;
       img.style.left = `${(-r.sx / r.sw) * 100}%`;
@@ -7283,15 +7301,14 @@
     const key = event.key;
     const step = event.shiftKey ? 0.05 : 0.01;
     const c = normalizeCrop(member.crop);
-    let changed = false;
-    const before = JSON.stringify(session);
-    if (key === 'ArrowLeft') { member.crop = normalizeCrop({ ...c, fx: c.fx - step }); changed = true; }
-    else if (key === 'ArrowRight') { member.crop = normalizeCrop({ ...c, fx: c.fx + step }); changed = true; }
-    else if (key === 'ArrowUp') { member.crop = normalizeCrop({ ...c, fy: c.fy - step }); changed = true; }
-    else if (key === 'ArrowDown') { member.crop = normalizeCrop({ ...c, fy: c.fy + step }); changed = true; }
-    else if (key === '+' || key === '=') { member.crop = normalizeCrop({ ...c, zoom: c.zoom + 0.1 }); changed = true; }
-    else if (key === '-' || key === '_') { member.crop = normalizeCrop({ ...c, zoom: c.zoom - 0.1 }); changed = true; }
-    else if (key === '0') { member.crop = { fx: 0.5, fy: 0.35, zoom: 1 }; changed = true; }
+    let next = null;
+    if (key === 'ArrowLeft') { next = normalizeCrop({ ...c, fx: c.fx - step }); }
+    else if (key === 'ArrowRight') { next = normalizeCrop({ ...c, fx: c.fx + step }); }
+    else if (key === 'ArrowUp') { next = normalizeCrop({ ...c, fy: c.fy - step }); }
+    else if (key === 'ArrowDown') { next = normalizeCrop({ ...c, fy: c.fy + step }); }
+    else if (key === '+' || key === '=') { next = normalizeCrop({ ...c, zoom: c.zoom + 0.1 }); }
+    else if (key === '-' || key === '_') { next = normalizeCrop({ ...c, zoom: c.zoom - 0.1 }); }
+    else if (key === '0') { next = { fx: 0.5, fy: 0.35, zoom: 1 }; }
     else if (key === 'Enter') {
       event.preventDefault();
       event.stopPropagation();
@@ -7303,8 +7320,9 @@
       renderActiveTab();
       return true;
     }
-    if (!changed) return false;
-    pushUndoOnce(`crop:${cropMemberId}`, `crop ${member.name}`, before);
+    if (!next) return false;
+    pushUndoOnce(`crop:${cropMemberId}`, `crop ${member.name}`);
+    member.crop = next;
     event.preventDefault();
     event.stopPropagation();
     if (typeof activeCropRedraw === 'function') activeCropRedraw();
@@ -7336,11 +7354,7 @@
       return;
     }
     if (token !== renderToken || !session) return;
-    const layoutCount = settings.includeMissing
-      ? session.order.filter((id) => Boolean(session.members[id])).length
-      : session.order.filter((id) => session.members[id] && session.members[id].frameId).length;
-    const topRank = rankMembers(session.order.filter((id) => session.members[id]).map((id) => ({ ...session.members[id], id })), settings.showScores)[0];
-    const aspect = cardPhotoAspect(settings, layoutCount, Boolean(topRank && topRank.member.id === memberId));
+    const aspect = memberPhotoAspect(session, settings, memberId);
 
     const previewW = isPopoutOpen() ? Math.round(Math.min(540, 620 * aspect)) : 280;
     const previewH = Math.round(previewW / aspect);
@@ -10250,16 +10264,12 @@
 
     const grid = el('div', 'cmp-grid');
     grid.style.gridTemplateColumns = columns;
-    const scoresBefore = selected.map((_, i) => (i === 0
-      ? null
-      : new Map(Object.values(selected[i - 1].members || {}).filter((pm) => pm && pm.name).map((pm) => [pm.name, pm.score]))));
     for (const row of alignCompareRows(selected, compareMemberFilter)) {
       row.forEach((m, colIdx) => {
         if (!m) {
           grid.appendChild(el('div', 'cmp-tile cmp-empty', 'Not in this session'));
           return;
         }
-        const prevScores = scoresBefore[colIdx];
         const tile = el('div', 'cmp-tile');
         if (m.frameId) {
           const img = document.createElement('img');
@@ -10281,12 +10291,8 @@
           const badges = el('span', 'row');
           badges.style.gap = '2px';
           badges.appendChild(el('span', `tier-pill tier-${t.toLowerCase()}`, `${m.score.toFixed(1)} ${t}`));
-          if (prevScores && prevScores.has(m.name)) {
-            const delta = formatScoreDelta(prevScores.get(m.name), m.score);
-            if (delta) {
-              badges.appendChild(el('span', `delta-pill delta-${delta.cls}`, delta.text));
-            }
-          }
+          const delta = compareCellDelta(row, colIdx);
+          if (delta) badges.appendChild(el('span', `delta-pill delta-${delta.cls}`, delta.text));
           top.appendChild(badges);
         }
         info.appendChild(top);
@@ -10407,7 +10413,7 @@
       chip.append(applyBtn, delBtn);
       customPresetWrap.appendChild(chip);
     }
-    if (savedSetups.length > 0) ctrl.appendChild(customPresetWrap);
+    if (customPresetWrap.childElementCount > 0) ctrl.appendChild(customPresetWrap);
 
     const savePresetRow = el('div', 'row');
     savePresetRow.style.display = 'none';
@@ -10595,7 +10601,7 @@
 
     const extraDetails = document.createElement('details');
     extraDetails.className = 'kfr-details';
-    if (settings.cardFooter || settings.cardEraBadge || settings.cardAccentFrame !== 'none' || settings.cardWatermark) {
+    if (settings.cardFooter || settings.cardEraBadge || settings.showVideoUrlOnCard || (!isLook && (settings.cardAccentFrame !== 'none' || settings.cardWatermark))) {
       extraDetails.open = true;
     }
     extraDetails.appendChild(el('summary', '', isLook ? 'Style extras (Footer, Era badge, Link)' : 'Style extras (Footer, Era badge, Frame, Watermark)'));
