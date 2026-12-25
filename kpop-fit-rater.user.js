@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      2.8.3
+// @version      2.9.0
 // @description  Local-first K-pop outfit rater for YouTube watch and live pages: capture portraits, crop, rate, annotate, and export summary cards.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '2.8.3'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '2.9.0'; // Shown in the panel; keep in step with @version
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
   const DB_VERSION = 1;
@@ -133,6 +133,10 @@
       ['light', 'Light'],
       ['custom', 'Custom'],
     ],
+    photoSize: [
+      ['standard', 'Standard'],
+      ['big', 'Big photos'],
+    ],
     lookColors: [
       ['own', 'Original'],
       ['photo', 'From the top photo'],
@@ -201,11 +205,14 @@
     ['lookbook', 'Lookbook'],
     ['photocard', 'Photocards'],
     ['musicshow', 'Music show'],
+    ['wall', 'Photo wall'],
+    ['solo', 'One per member'],
+    ['frames', 'Full frames'],
   ];
 
   // What a saved setup remembers: how pictures are taken and how the card looks
   // The part of a setup that belongs to the card. Export presets save and apply only these.
-  const CARD_SETUP_KEYS = ['cardLayout', 'cardAspect', 'cardTheme', 'lookColors', 'customThemeBg', 'customThemeAccent', 'cardColumns', 'cardAccentFrame', 'cardWatermark', 'showVideoUrlOnCard', 'showRankStrip', 'showAverage', 'showMvp', 'showScores', 'showNotesOnCard', 'includeMissing'];
+  const CARD_SETUP_KEYS = ['cardLayout', 'cardAspect', 'cardTheme', 'photoSize', 'lookColors', 'customThemeBg', 'customThemeAccent', 'cardColumns', 'cardAccentFrame', 'cardWatermark', 'showVideoUrlOnCard', 'showRankStrip', 'showAverage', 'showMvp', 'showScores', 'showNotesOnCard', 'includeMissing'];
   const SETUP_KEYS = ['captureFormat', 'captureMaxWidth', 'burstCount', 'burstSpacing', ...CARD_SETUP_KEYS];
   const BUILT_IN_SETUPS = [
     { name: 'Quick', values: { captureFormat: 'jpeg', captureMaxWidth: 1280, burstCount: 3, burstSpacing: 200 } },
@@ -1253,7 +1260,79 @@
     return { width, height, hero, slant, footer, rowH, rows, tiles };
   }
 
-  function solveLook(layout, count, aspectKey) {
+  // Layouts made of photos first. 'solo' is one member per picture, 'frames' shows whole video frames.
+  const PHOTO_LAYOUTS = ['wall', 'solo', 'frames'];
+  const BIG_CARD_BORDER = 9;
+  const BIG_CARD_NAME = 48;
+
+  function isLookLayout(key) {
+    return LOOK_LAYOUTS.includes(key) || PHOTO_LAYOUTS.includes(key);
+  }
+
+  // Fills an area with full rows. Earlier rows hold fewer photos, so those are bigger.
+  // Picks the row count that shows a standing person largest without cropping to a thin strip.
+  function fillRows(count, area, gap, caption) {
+    let best = null;
+    for (let rows = 1; rows <= count; rows++) {
+      const small = Math.floor(count / rows);
+      const wide = rows - (count % rows); // Rows holding the smaller number
+      const h = (area.h - gap * (rows - 1)) / rows - caption;
+      const w = (area.w - gap * (Math.ceil(count / rows) - 1)) / Math.ceil(count / rows);
+      const shown = Math.min(h, w * 1.58);
+      if (h > 0 && (!best || shown > best.shown)) best = { rows, small, wide, h, shown };
+    }
+    const tiles = [];
+    for (let r = 0; best && r < best.rows; r++) {
+      const n = r < best.wide ? best.small : best.small + 1;
+      const w = (area.w - gap * (n - 1)) / n;
+      for (let c = 0; c < n; c++) tiles.push({ x: area.x + c * (w + gap), y: area.y + r * (best.h + caption + gap), w, h: best.h });
+    }
+    return tiles;
+  }
+
+  function solveBigPhotos(layout, count, aspectKey) {
+    const width = 1080;
+    const height = aspectKey === '1:1' ? 1080 : 1350;
+    const n = Math.max(0, count);
+    if (layout === 'frames') {
+      const top = 108;
+      const gap = 6;
+      const cols = n > 8 ? 2 : 1;
+      const w = (width - gap * (cols - 1)) / cols;
+      const h = (w * 9) / 16;
+      const tiles = Array.from({ length: n }, (_, i) => ({ x: (i % cols) * (w + gap), y: top + Math.floor(i / cols) * (h + gap), w, h }));
+      // An odd one out gets the full width, at the top
+      if (cols === 2 && n % 2) {
+        const full = (width * 9) / 16;
+        tiles[0] = { x: 0, y: top, w: width, h: full };
+        for (let i = 1; i < n; i++) tiles[i] = { x: ((i - 1) % 2) * (w + gap), y: top + full + gap + Math.floor((i - 1) / 2) * (h + gap), w, h };
+      }
+      const last = tiles[n - 1];
+      return { width, height: Math.round(last ? last.y + last.h : 300), top, tiles };
+    }
+    if (layout === 'solo') return { width, height, tiles: n ? [{ x: 0, y: 0, w: width, h: height }] : [] };
+    if (layout === 'wall') return { width, height, tiles: fillRows(n, { x: 0, y: 50, w: width, h: height - 50 }, 4, 0) };
+    if (layout === 'photocard') {
+      const top = 96;
+      return { width, height, top, tiles: fillRows(n, { x: 18, y: top, w: width - 36, h: height - top - 18 }, 14, 0) };
+    }
+    if (layout === 'lookbook') {
+      const top = 112;
+      const caption = 60;
+      return { width, height, top, caption, tiles: fillRows(n, { x: 0, y: top, w: width, h: height - top }, 4, caption) };
+    }
+    const top = 112;
+    const caption = 46;
+    const heroCaption = 128;
+    const rest = n - 1;
+    const heroW = rest < 1 ? width : rest <= 4 ? 640 : 560;
+    const tiles = n ? [{ x: 0, y: top, w: heroW, h: height - top - heroCaption }] : [];
+    if (rest > 0) tiles.push(...fillRows(rest, { x: heroW + 6, y: top, w: width - heroW - 6, h: height - top }, 6, caption));
+    return { width, height, top, caption, heroCaption, tiles };
+  }
+
+  function solveLook(layout, count, aspectKey, big) {
+    if (big || PHOTO_LAYOUTS.includes(layout)) return solveBigPhotos(layout, count, aspectKey);
     if (layout === 'lookbook') return solveLookbook(count, aspectKey);
     if (layout === 'photocard') return solvePhotocards(count, aspectKey);
     return solveMusicShow(count, aspectKey);
@@ -1307,6 +1386,9 @@
       while (l > 0.08 && contrastRatio(hslToHex(h, s, l), '#ffffff') < ratio) l -= 0.01;
       return hslToHex(h, s, l);
     };
+    if (PHOTO_LAYOUTS.includes(layout)) {
+      return { bg: '#0c0c0f', ink: '#ffffff', sub: '#c9c9d2', accent: '#ffe14a', score: '#ffe14a', label: '#0c0c0f', labelInk: '#ffffff', empty: '#24242b' };
+    }
     if (layout === 'lookbook') {
       return { bg: '#ffffff', ink: '#111111', sub: '#444444', accent: hue === null ? '#1f3fd6' : dark(hue, 0.78, 5), empty: '#ececec' };
     }
@@ -1329,15 +1411,23 @@
   const TIER_TILE = { w: 248, h: 310 };
 
   // Shape of a member's photo on the chosen card, so the cropper shows what will be exported
-  function cardPhotoAspect(settings, count, isTop) {
-    if (settings.cardLayout === 'photocard') return PHOTOCARD_PHOTO;
-    if (LOOK_LAYOUTS.includes(settings.cardLayout)) {
-      const { tiles } = solveLook(settings.cardLayout, Math.max(1, count), settings.cardAspect);
-      const t = tiles[isTop ? 0 : tiles.length - 1];
-      return t.w / t.h;
+  // index is the photo's place on the card. Left out, it is the last one.
+  function cardPhotoAspect(settings, count, index) {
+    const { cardLayout: layout, cardAspect } = settings;
+    if (isLookLayout(layout)) {
+      const big = settings.photoSize === 'big';
+      if (layout === 'photocard' && !big) return PHOTOCARD_PHOTO;
+      const { tiles } = solveLook(layout, Math.max(1, count), cardAspect, big);
+      const t = tiles[clamp(index ?? tiles.length - 1, 0, tiles.length - 1)];
+      return layout === 'photocard' ? (t.w - BIG_CARD_BORDER * 2) / (t.h - BIG_CARD_BORDER - BIG_CARD_NAME) : t.w / t.h;
     }
     if (settings.cardLayout === 'tierlist') return TIER_TILE.w / TIER_TILE.h;
     return solveGrid(Math.max(1, count), settings.cardAspect, settings.cardColumns).tileAspect;
+  }
+
+  // Lookbook keeps the session's order, the others go by score
+  function lookOrder(settings, members) {
+    return settings.cardLayout === 'lookbook' ? members.map((member) => ({ member, place: 0 })) : rankMembers(members, settings.showScores);
   }
 
   // The shape the cropper should use for one member, counting only members the card shows
@@ -1345,8 +1435,8 @@
     const visible = session.order
       .map((id) => (session.members[id] ? { ...session.members[id], id } : null))
       .filter((m) => m && (settings.includeMissing || m.frameId));
-    const top = rankMembers(visible, settings.showScores)[0];
-    return cardPhotoAspect(settings, visible.length, Boolean(top && top.member.id === memberId));
+    const index = lookOrder(settings, visible).findIndex(({ member }) => member.id === memberId);
+    return cardPhotoAspect(settings, visible.length, Math.max(0, index));
   }
 
   // =========================================================================
@@ -3335,21 +3425,24 @@
     return lines.map((l) => truncateText(ctx, l, maxW));
   }
 
-  async function renderLookCard(session, settings, rosterName) {
+  // scale 2 draws the same card with twice the pixels each way. soloId picks the member for 'solo'.
+  async function renderLookCard(session, settings, rosterName, { scale = 1, soloId = '' } = {}) {
     await loadLookFonts(window);
     setTierCuts(settings.tierCuts);
     const layoutKey = settings.cardLayout;
     const all = session.order.map((id) => (session.members[id] ? { id, ...session.members[id] } : null)).filter(Boolean);
     const members = settings.includeMissing ? all : all.filter((m) => m.frameId);
-    const ranked = layoutKey === 'lookbook'
-      ? members.map((member) => ({ member, place: 0 }))
-      : rankMembers(members, settings.showScores);
-    const layout = solveLook(layoutKey, ranked.length, settings.cardAspect);
+    const big = settings.photoSize === 'big';
+    let ranked = lookOrder(settings, members);
+    if (layoutKey === 'solo') ranked = [ranked.find(({ member }) => member.id === soloId) || ranked[0]].filter(Boolean);
+    const layout = solveLook(layoutKey, ranked.length, settings.cardAspect, big);
     const canvas = document.createElement('canvas');
-    canvas.width = layout.width;
-    canvas.height = layout.height;
+    canvas.width = layout.width * scale;
+    canvas.height = layout.height * scale;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Card Canvas 2D context unavailable.');
+    ctx.scale(scale, scale);
+    ctx.imageSmoothingQuality = 'high';
 
     const images = new Map();
     await Promise.all(ranked.map(async ({ member }) => {
@@ -3403,6 +3496,18 @@
       mvp: settings.showMvp && settings.showScores && stats.mvpNames.length ? `MVP ${stats.mvpNames.join(', ')}` : '',
       scoreOf: (m) => (settings.showScores && normalizeScore(m.score) !== null ? formatRatingDisplay(m.score, settings.ratingMode) : ''),
       noteOf: (m) => (settings.showNotesOnCard ? m.note || (Array.isArray(m.tags) ? m.tags.join(', ') : '') : ''),
+      // The whole picture, never cropped
+      frame: (m, box) => {
+        const im = images.get(m.id);
+        if (!im) {
+          card.photo(m, box);
+          return;
+        }
+        const iw = im.naturalWidth || im.width;
+        const ih = im.naturalHeight || im.height;
+        const k = Math.min(box.w / iw, box.h / ih);
+        ctx.drawImage(im, box.x + (box.w - iw * k) / 2, box.y + (box.h - ih * k) / 2, iw * k, ih * k);
+      },
       photo: (m, box) => {
         const im = images.get(m.id);
         if (im) {
@@ -3419,9 +3524,15 @@
         ctx.textAlign = 'left';
       },
     };
-    if (layoutKey === 'lookbook') drawLookbook(card);
-    else if (layoutKey === 'photocard') drawPhotocards(card);
-    else drawMusicShow(card);
+    const draw = {
+      lookbook: big ? drawLookbookBig : drawLookbook,
+      photocard: big ? drawPhotocardsBig : drawPhotocards,
+      musicshow: big ? drawMusicShowBig : drawMusicShow,
+      wall: drawPhotoWall,
+      solo: drawSolo,
+      frames: drawFullFrames,
+    }[layoutKey];
+    draw(card);
     return canvas;
   }
 
@@ -3502,6 +3613,33 @@
     return g;
   }
 
+  // A heart with the score in it, by the top right corner of a card
+  function drawHeart(ctx, score, right, top, z, color, font) {
+    ctx.save();
+    ctx.translate(right - z * 0.84, top - z * 0.14);
+    ctx.rotate(0.157);
+    ctx.scale(z / 100, z / 100);
+    ctx.beginPath();
+    ctx.moveTo(50, 90);
+    ctx.bezierCurveTo(16, 66, 5, 50, 5, 32);
+    ctx.bezierCurveTo(5, 17, 16, 8, 28, 8);
+    ctx.bezierCurveTo(38, 8, 46, 13, 50, 22);
+    ctx.bezierCurveTo(54, 13, 62, 8, 72, 8);
+    ctx.bezierCurveTo(84, 8, 95, 17, 95, 32);
+    ctx.bezierCurveTo(95, 50, 84, 66, 50, 90);
+    ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = font(score.length > 3 ? 29 : 35);
+    ctx.fillText(score, 50, 55);
+    ctx.restore();
+  }
+
   function drawPhotocards(card) {
     const { ctx, layout, ranked, pal, settings } = card;
     const round = (px) => `400 ${px}px "KFR Jua", ${FONT_STACK}`;
@@ -3554,28 +3692,7 @@
 
       const score = card.scoreOf(member);
       if (score) {
-        const z = clamp(w * (i === 0 ? 0.29 : 0.35), 52, 170);
-        ctx.translate(w - z * 0.84, -z * 0.14);
-        ctx.rotate(0.157);
-        ctx.scale(z / 100, z / 100);
-        ctx.beginPath();
-        ctx.moveTo(50, 90);
-        ctx.bezierCurveTo(16, 66, 5, 50, 5, 32);
-        ctx.bezierCurveTo(5, 17, 16, 8, 28, 8);
-        ctx.bezierCurveTo(38, 8, 46, 13, 50, 22);
-        ctx.bezierCurveTo(54, 13, 62, 8, 72, 8);
-        ctx.bezierCurveTo(84, 8, 95, 17, 95, 32);
-        ctx.bezierCurveTo(95, 50, 84, 66, 50, 90);
-        ctx.closePath();
-        ctx.lineJoin = 'round';
-        ctx.lineWidth = 7;
-        ctx.strokeStyle = '#ffffff';
-        ctx.stroke();
-        ctx.fillStyle = pal.accent;
-        ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.font = round(score.length > 3 ? 29 : 35);
-        ctx.fillText(score, 50, 55);
+        drawHeart(ctx, score, w, 0, clamp(w * (i === 0 ? 0.29 : 0.35), 52, 170), pal.accent, round);
       }
       ctx.restore();
     });
@@ -3710,6 +3827,245 @@
     ctx.textAlign = 'right';
     ctx.fillText(truncateText(ctx, note, width - 104 - used - 40), width - 52, height - 26);
     ctx.textAlign = 'left';
+  }
+
+  const boldFont = (px) => `italic 900 ${px}px "KFR Barlow", ${FONT_STACK}`;
+  const plainFont = (px) => `700 ${px}px "KFR Barlow", ${FONT_STACK}`;
+
+  // A small label in the bottom left corner of a photo
+  function drawPhotoLabel(card, member, t, size) {
+    const { ctx, pal } = card;
+    const score = card.scoreOf(member);
+    const pad = size * 0.4;
+    ctx.font = boldFont(size * 1.25);
+    const scoreW = score ? ctx.measureText(score).width + pad * 0.8 : 0;
+    ctx.font = plainFont(size);
+    const nameW = Math.min(ctx.measureText(member.name).width, t.w - scoreW - pad * 2);
+    const h = size * 1.55;
+    ctx.fillStyle = pal.label;
+    ctx.fillRect(t.x, t.y + t.h - h, scoreW + nameW + pad * 2, h);
+    const base = t.y + t.h - h * 0.27;
+    if (score) {
+      ctx.font = boldFont(size * 1.25);
+      ctx.fillStyle = pal.score;
+      ctx.fillText(score, t.x + pad, base);
+    }
+    ctx.fillStyle = pal.labelInk;
+    fitText(ctx, member.name, t.x + pad + scoreW, base, nameW + 1, size, plainFont, 11);
+  }
+
+  function drawPhotoWall(card) {
+    const { ctx, layout, ranked, pal } = card;
+    ranked.forEach(({ member }, i) => {
+      const t = layout.tiles[i];
+      card.photo(member, t);
+      drawPhotoLabel(card, member, t, clamp(t.w * 0.085, 20, 40));
+    });
+    // A slim title strip, so no text lands on a face
+    ctx.fillStyle = pal.ink;
+    ctx.font = plainFont(22);
+    ctx.textAlign = 'right';
+    const right = truncateText(ctx, [[card.show, card.date].filter(Boolean).join(', '), card.credit].filter(Boolean).join('   '), 520);
+    const rightW = ctx.measureText(right).width;
+    ctx.fillText(right, layout.width - 16, 34);
+    ctx.textAlign = 'left';
+    fitText(ctx, [card.group, card.title === card.group ? '' : card.title].filter(Boolean).join(' '), 16, 36, layout.width - 60 - rightW, 34, boldFont, 20);
+  }
+
+  function drawSolo(card) {
+    const { ctx, layout, ranked, pal } = card;
+    const { width, height } = layout;
+    if (!ranked.length) return;
+    const { member } = ranked[0];
+    card.photo(member, layout.tiles[0]);
+    const shade = ctx.createLinearGradient(0, height - 330, 0, height);
+    shade.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    shade.addColorStop(1, 'rgba(0, 0, 0, 0.72)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, height - 330, width, 330);
+    ctx.fillStyle = '#ffffff';
+    const meta = [card.group, card.title === card.group ? '' : card.title, card.show, card.date, card.credit].filter(Boolean).join('  ·  ');
+    fitText(ctx, meta, 40, height - 36, width - 80, 26, plainFont, 16);
+    const note = card.noteOf(member);
+    if (note) fitText(ctx, note, 40, height - 74, width - 80, 30, plainFont, 18);
+    const base = height - (note ? 122 : 88);
+    const score = card.scoreOf(member);
+    let scoreW = 0;
+    if (score) {
+      ctx.font = boldFont(150);
+      scoreW = ctx.measureText(score).width + 30;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = pal.score;
+      ctx.fillText(score, width - 40, base);
+      ctx.textAlign = 'left';
+    }
+    ctx.fillStyle = '#ffffff';
+    fitText(ctx, member.name, 38, base, width - 78 - scoreW, 104, boldFont, 40);
+  }
+
+  function drawFullFrames(card) {
+    const { ctx, layout, ranked, pal } = card;
+    const { width } = layout;
+    const right = [[card.show, card.date].filter(Boolean).join(', '), [card.average, card.credit].filter(Boolean).join('   ')].filter(Boolean);
+    ctx.fillStyle = pal.ink;
+    ctx.font = plainFont(24);
+    let rightW = 0;
+    ctx.textAlign = 'right';
+    right.forEach((line, i) => {
+      const text = truncateText(ctx, line, 420);
+      rightW = Math.max(rightW, ctx.measureText(text).width);
+      ctx.fillText(text, width - 26, 48 + i * 32);
+    });
+    ctx.textAlign = 'left';
+    fitText(ctx, [card.group, card.title === card.group ? '' : card.title].filter(Boolean).join(' '), 24, 78, width - 80 - rightW, 72, boldFont, 32);
+    ranked.forEach(({ member }, i) => {
+      const t = layout.tiles[i];
+      card.frame(member, t);
+      const size = t.w > 700 ? 40 : 26;
+      drawPhotoLabel(card, member, t, size);
+      const note = card.noteOf(member);
+      if (!note) return;
+      ctx.font = plainFont(size * 0.62);
+      const text = truncateText(ctx, note, t.w * 0.45);
+      const w = ctx.measureText(text).width + 20;
+      ctx.fillStyle = pal.label;
+      ctx.fillRect(t.x + t.w - w, t.y + t.h - size, w, size);
+      ctx.fillStyle = pal.labelInk;
+      ctx.fillText(text, t.x + t.w - w + 10, t.y + t.h - size * 0.3);
+    });
+  }
+
+  function drawLookbookBig(card) {
+    const { ctx, layout, ranked, pal, stats } = card;
+    const { width, top, caption } = layout;
+    const display = (px) => `400 ${px}px "KFR Bodoni", ${FONT_STACK}`;
+    const text = (weight) => (px) => `${weight} ${px}px ${FONT_STACK}`;
+    const lines = [[card.title === card.group ? '' : card.group, card.show, card.date].filter(Boolean).join(', '), [card.average, card.mvp, card.credit].filter(Boolean).join('   ')].filter(Boolean);
+    ctx.fillStyle = pal.ink;
+    ctx.textAlign = 'right';
+    let rightW = 0;
+    lines.forEach((line, i) => {
+      ctx.font = text(i ? 400 : 700)(20);
+      const t = truncateText(ctx, line, 470);
+      rightW = Math.max(rightW, ctx.measureText(t).width);
+      ctx.fillText(t, width - 24, 50 + i * 30);
+    });
+    ctx.textAlign = 'left';
+    fitText(ctx, card.title, 20, top - 28, width - 70 - rightW, 94, display, 44);
+    ranked.forEach(({ member }, i) => {
+      const t = layout.tiles[i];
+      card.photo(member, t);
+      const score = card.scoreOf(member);
+      const x = t.x + 14;
+      const base = t.y + t.h + caption - 15;
+      let used = 0;
+      if (score) {
+        ctx.fillStyle = stats.mvpIds.includes(member.id) ? pal.accent : pal.ink;
+        const px = fitText(ctx, score, x, base, t.w * 0.45, 48, display, 24);
+        ctx.font = display(px);
+        used = ctx.measureText(score).width + 12;
+      }
+      ctx.fillStyle = pal.ink;
+      fitText(ctx, member.name, x + used, base, t.w - used - 22, 24, text(700), 12);
+    });
+  }
+
+  function drawPhotocardsBig(card) {
+    const { ctx, layout, ranked, pal, settings } = card;
+    const { width, tiles } = layout;
+    const round = (px) => `400 ${px}px "KFR Jua", ${FONT_STACK}`;
+    const pen = (px) => `400 ${px}px "KFR Pen", ${FONT_STACK}`;
+    const b = BIG_CARD_BORDER;
+    ctx.font = round(24);
+    ctx.fillStyle = pal.ink;
+    ctx.textAlign = 'right';
+    const side = truncateText(ctx, [card.title === card.group ? '' : card.group, card.show, card.date].filter(Boolean).join(', '), 480);
+    const low = truncateText(ctx, [card.average, card.mvp, card.credit].filter(Boolean).join('   '), 480);
+    const sideW = Math.max(ctx.measureText(side).width, ctx.measureText(low).width);
+    ctx.fillText(side, width - 26, low ? 42 : 58);
+    ctx.fillText(low, width - 26, 74);
+    ctx.textAlign = 'left';
+    fitText(ctx, card.title, 26, 70, width - 80 - sideW, 64, round, 32);
+    ranked.forEach(({ member }, i) => {
+      const t = tiles[i];
+      ctx.save();
+      ctx.translate(t.x, t.y);
+      roundRectPath(ctx, 0, 0, t.w, t.h, 18);
+      ctx.fillStyle = foilFill(ctx, settings.showScores ? scoreToTier(member.score) : null, t.w, t.h);
+      ctx.fill();
+      ctx.save();
+      const box = { x: b, y: b, w: t.w - b * 2, h: t.h - b - BIG_CARD_NAME };
+      roundRectPath(ctx, box.x, box.y, box.w, box.h, 11);
+      ctx.clip();
+      card.photo(member, box);
+      ctx.restore();
+      ctx.fillStyle = '#23345f';
+      ctx.textAlign = 'center';
+      fitText(ctx, member.name, t.w / 2, t.h - 13, t.w - 30, 44, pen, 16);
+      const score = card.scoreOf(member);
+      if (score) drawHeart(ctx, score, t.w - 4, 6, clamp(t.w * 0.24, 62, 120), pal.accent, round);
+      ctx.restore();
+    });
+    ctx.textAlign = 'left';
+  }
+
+  function drawMusicShowBig(card) {
+    const { ctx, layout, ranked, pal } = card;
+    const { width, height, top, caption, heroCaption, tiles } = layout;
+    ctx.fillStyle = pal.ink;
+    ctx.font = plainFont(26);
+    ctx.textAlign = 'right';
+    const lines = [[card.show, card.date].filter(Boolean).join(', '), [card.average, card.credit].filter(Boolean).join('   ')].filter(Boolean);
+    let rightW = 0;
+    lines.forEach((line, i) => {
+      const t = truncateText(ctx, line, 420);
+      rightW = Math.max(rightW, ctx.measureText(t).width);
+      ctx.fillText(t, width - 28, 48 + i * 34);
+    });
+    ctx.textAlign = 'left';
+    fitText(ctx, [card.group, card.title === card.group ? '' : card.title].filter(Boolean).join(' '), 26, 80, width - 90 - rightW, 78, boldFont, 34);
+    ranked.forEach(({ member, place }, i) => {
+      const t = tiles[i];
+      card.photo(member, t);
+      const score = card.scoreOf(member);
+      if (i === 0) {
+        const y = height - heroCaption;
+        ctx.fillStyle = pal.accent;
+        ctx.fillRect(t.x, y, t.w, 10);
+        const base = height - 30;
+        let scoreW = 0;
+        if (score) {
+          ctx.font = boldFont(122);
+          scoreW = ctx.measureText(score).width + 26;
+          ctx.textAlign = 'right';
+          ctx.fillStyle = pal.score;
+          ctx.fillText(score, t.x + t.w - 18, base + 8);
+          ctx.textAlign = 'left';
+        }
+        ctx.fillStyle = pal.ink;
+        fitText(ctx, member.name, 26, base, t.w - scoreW - 50, 86, boldFont, 32);
+        return;
+      }
+      const base = t.y + t.h + caption - 12;
+      const size = clamp(t.w * 0.14, 17, 34);
+      let x = t.x + 8;
+      if (place) {
+        ctx.fillStyle = pal.score;
+        ctx.font = boldFont(size);
+        ctx.fillText(String(place), x, base);
+        x += ctx.measureText(String(place)).width + 9;
+      }
+      let scoreW = 0;
+      ctx.fillStyle = pal.ink;
+      if (score) {
+        ctx.font = boldFont(size);
+        scoreW = ctx.measureText(score).width + 10;
+        ctx.textAlign = 'right';
+        ctx.fillText(score, t.x + t.w - 8, base);
+        ctx.textAlign = 'left';
+      }
+      fitText(ctx, member.name, x, base, t.x + t.w - 8 - scoreW - x, size * 0.9, plainFont, 11);
+    });
   }
 
   async function renderCompareCard(selectedSessions, groupNames, memberFilter, settings) {
@@ -5155,6 +5511,7 @@
   }
 
   let rateShowOriginal = false;
+  let soloMemberId = ''; // Member shown by the 'One per member' card
   let rateFullFrame = false; // Show the whole photo in the rate view instead of the crop
 
   function renderBurstCard(burst) {
@@ -6259,6 +6616,7 @@
     .preview-sticky { align-self: flex-start; }
     .drawer:not(.in-popout) .export-split > :last-child { order: -1; }
     .drawer:not(.in-popout) .preview-sticky { align-self: stretch; }
+    .drawer .preview-canvas.is-tall { max-height: none; }
     .drawer:not(.in-popout) .preview-canvas { width: auto; max-width: 100%; max-height: 44vh; margin: 0 auto; }
     @media (min-width: 721px) {
       .preview-sticky { position: sticky; top: 8px; }
@@ -10324,7 +10682,10 @@
       return;
     }
 
-    const isLook = LOOK_LAYOUTS.includes(settings.cardLayout);
+    const isLook = isLookLayout(settings.cardLayout);
+    const hasSizes = LOOK_LAYOUTS.includes(settings.cardLayout);
+    const isSharp = isLook && !(hasSizes && settings.photoSize !== 'big'); // Saved with twice the pixels each way
+    const isSolo = settings.cardLayout === 'solo';
     const [ctrlCol, previewCol] = addSplit('export-split');
     previewCol.classList.add('sticky');
     const ctrl = el('div', 'card');
@@ -10350,6 +10711,57 @@
       layoutRow.appendChild(b);
     }
     ctrl.appendChild(layoutRow);
+    if (hasSizes) {
+      const sizeRow = el('div', 'row');
+      sizeRow.appendChild(el('span', 'muted', 'Photos:'));
+      for (const [key, label] of SETTING_OPTIONS.photoSize) {
+        const b = el('button', `btn sm ${settings.photoSize === key ? 'active' : ''}`, label);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String(settings.photoSize === key));
+        b.addEventListener('click', () => {
+          patchSettings({ photoSize: key });
+          renderActiveTab();
+        });
+        sizeRow.appendChild(b);
+      }
+      ctrl.appendChild(sizeRow);
+    }
+    const soloMembers = isSolo
+      ? lookOrder(settings, session.order.map((id) => ({ ...session.members[id], id })).filter((m) => m.name && (settings.includeMissing || m.frameId))).map((x) => x.member)
+      : [];
+    if (!soloMembers.some((m) => m.id === soloMemberId)) soloMemberId = soloMembers.length ? soloMembers[0].id : '';
+    if (soloMembers.length) {
+      const lbl = el('label', 'field', 'Member');
+      const sel = document.createElement('select');
+      for (const m of soloMembers) sel.appendChild(new Option(m.name, m.id));
+      sel.value = soloMemberId;
+      sel.addEventListener('change', () => {
+        soloMemberId = sel.value;
+        renderActiveTab();
+      });
+      lbl.appendChild(sel);
+      ctrl.appendChild(lbl);
+      const saveAll = el('button', 'btn sm', `Save all ${soloMembers.length} members`);
+      saveAll.type = 'button';
+      saveAll.addEventListener('click', async () => {
+        saveAll.disabled = true;
+        try {
+          const folder = await openDestination();
+          let where = '';
+          for (const m of soloMembers) {
+            const canvas = await renderActiveCard({ soloId: m.id });
+            where = await saveFile(folder, await canvasToBlob(canvas, 'image/png', 1), getFilename(m.name));
+          }
+          logStatus(`Saved ${soloMembers.length} pictures to ${where}.`, 'ok');
+        } catch (err) {
+          logStatus(`Save failed: ${err.message}`, 'err');
+        } finally {
+          if (saveAll.isConnected) saveAll.disabled = false;
+        }
+      });
+      ctrl.appendChild(saveAll);
+    }
+    if (settings.cardLayout === 'frames') ctrl.appendChild(el('div', 'muted', 'Shows every photo whole, without your crop. The picture gets taller with each member.'));
 
     const presetRow = el('div', 'row');
     presetRow.appendChild(el('span', 'muted', 'Presets:'));
@@ -10477,9 +10889,9 @@
     ctrl.appendChild(savePresetRow);
 
     const row = el('div', 'row');
-    if (settings.cardLayout !== 'tierlist') {
+    if (settings.cardLayout !== 'tierlist' && settings.cardLayout !== 'frames') {
       for (const key of ['4:5', '1:1']) {
-        const b = el('button', `btn sm ${settings.cardAspect === key ? 'active' : ''}`, key === '4:5' ? '4:5 (1080×1350)' : '1:1 (1080×1080)');
+        const b = el('button', `btn sm ${settings.cardAspect === key ? 'active' : ''}`, isSharp ? (key === '4:5' ? '4:5 (2160×2700)' : '1:1 (2160×2160)') : (key === '4:5' ? '4:5 (1080×1350)' : '1:1 (1080×1080)'));
         b.type = 'button';
         b.addEventListener('click', () => {
           settings.cardAspect = key;
@@ -10533,9 +10945,8 @@
 
     addDivider();
     addSectionLabel('Theme');
-    ctrl.append(isLook
-      ? makeSelect('lookColors', 'Colors', renderActiveTab)
-      : makeGrid(makeSelect('cardTheme', 'Color', renderActiveTab), makeSelect('cardColumns', 'Columns', renderActiveTab)));
+    if (hasSizes) ctrl.append(makeSelect('lookColors', 'Colors', renderActiveTab));
+    else if (!isLook) ctrl.append(makeGrid(makeSelect('cardTheme', 'Color', renderActiveTab), makeSelect('cardColumns', 'Columns', renderActiveTab)));
 
     if (!isLook && settings.cardTheme === 'custom') {
       const customWrap = el('div', 'field');
@@ -10728,18 +11139,19 @@
     copyTxtBtn.type = 'button';
     copyTxtBtn.title = 'Copy a Markdown-formatted text summary of this session';
 
-    const renderActiveCard = () => {
+    // The preview is drawn at normal size to stay quick
+    const renderActiveCard = ({ soloId = soloMemberId, preview = false } = {}) => {
       const r = getRosterById(session.groupId);
-      if (LOOK_LAYOUTS.includes(settings.cardLayout)) return renderLookCard(session, settings, r ? r.name : '');
+      if (isLook) return renderLookCard(session, settings, r ? r.name : '', { scale: isSharp && !preview ? 2 : 1, soloId });
       return settings.cardLayout === 'tierlist'
         ? renderTierListCard(session, settings, r ? r.name : '')
         : renderCard(session, settings, r ? r.name : '');
     };
 
-    const getFilename = () => {
+    const getFilename = (memberName) => {
       const r = getRosterById(session.groupId);
       const shape = settings.cardAspect.replace(':', 'x');
-      const layoutTag = settings.cardLayout === 'tierlist' ? 'tierlist' : isLook ? `${settings.cardLayout}_${shape}` : shape;
+      const layoutTag = settings.cardLayout === 'tierlist' ? 'tierlist' : isLook ? [settings.cardLayout, hasSizes && isSharp && 'big', isSolo && (memberName || (session.members[soloMemberId] || {}).name), settings.cardLayout !== 'frames' && shape].filter(Boolean).join('_') : shape;
       const base = [r ? r.name : 'kpop', session.meta && session.meta.song, session.meta && session.meta.date, layoutTag].filter(Boolean).join('_');
       return `${sanitizeFilename(base)}.png`;
     };
@@ -10932,12 +11344,12 @@
     let prevSeq = 0;
     const refreshPreview = () => {
       const seq = ++prevSeq;
-      renderActiveCard()
+      renderActiveCard({ preview: true })
         .then((canvas) => {
           if (token !== renderToken || seq !== prevSeq) return;
-          canvas.className = 'preview-canvas';
+          canvas.className = `preview-canvas ${settings.cardLayout === 'frames' ? 'is-tall' : ''}`;
           clearChildren(prevCard);
-          prevCard.appendChild(el('strong', '', `Preview (${canvas.width}×${canvas.height})`));
+          prevCard.appendChild(el('strong', '', `Preview (${canvas.width * (isSharp ? 2 : 1)}×${canvas.height * (isSharp ? 2 : 1)})`));
           prevCard.appendChild(canvas);
         })
         .catch((err) => {
