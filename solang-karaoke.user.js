@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.6.0
+// @version      1.7.0
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.6.0' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.7.0' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -755,6 +755,7 @@
       <div class="solang-actions">
         <span id="solang-status-pill" class="solang-status-pill solang-status-offline">Connecting...</span>
         <span id="solang-offset-indicator" style="font-size:10px;font-family:monospace;color:#64748b;display:none;">±0.0s</span>
+        <button id="solang-btn-flag-wrong" class="solang-btn-icon" title="Flag wrong lyrics for this video">🚩</button>
         <button id="solang-btn-settings" class="solang-btn-icon" title="Quick Settings">⚙</button>
         <button id="solang-btn-reset-pos" class="solang-btn-icon" title="Reset Position to Center Bottom">⟲</button>
         <button id="solang-btn-close" class="solang-btn-icon" title="Hide Overlay (Press Alt+K to show)">✕</button>
@@ -910,6 +911,39 @@
     btnSettings.classList.toggle('solang-btn-active', showSettingsDrawer);
   });
 
+  const btnFlagWrong = overlay.querySelector('#solang-btn-flag-wrong');
+  if (btnFlagWrong) {
+    btnFlagWrong.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const vid = getVideoId() || currentVideoId;
+      if (!vid) return;
+      const trackInfo = overlay.querySelector('#solang-track-info');
+      btnFlagWrong.disabled = true;
+      gmFetch(`${SERVER_URL}/api/companion/flag-wrong`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ videoId: vid, reason: 'Marked wrong from YouTube overlay' })
+      }).then(async (res) => {
+        if (res && res.ok) {
+          btnFlagWrong.textContent = '✓';
+          btnFlagWrong.classList.add('solang-btn-active');
+          if (trackInfo) trackInfo.textContent = 'Flagged wrong lyrics for review';
+          setTimeout(() => {
+            btnFlagWrong.textContent = '🚩';
+            btnFlagWrong.classList.remove('solang-btn-active');
+            btnFlagWrong.disabled = false;
+          }, 2500);
+        } else {
+          if (trackInfo) trackInfo.textContent = 'Could not flag lyrics';
+          btnFlagWrong.disabled = false;
+        }
+      }).catch(() => {
+        if (trackInfo) trackInfo.textContent = 'Solang (:3000) not reachable';
+        btnFlagWrong.disabled = false;
+      });
+    });
+  }
+
   const btnClose = overlay.querySelector('#solang-btn-close');
   btnClose.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1036,7 +1070,17 @@
     }
 
     const nextLineEl = overlay.querySelector('#solang-next-line');
-    if (nextLineEl) nextLineEl.style.display = settings.showNextLine !== false ? 'block' : 'none';
+    if (nextLineEl) {
+      nextLineEl.style.display = settings.showNextLine !== false ? 'block' : 'none';
+      if (songData && activeLineIndex >= 0 && activeLineIndex < songData.lyrics.length) {
+        const nextLine = songData.lyrics[activeLineIndex + 1];
+        nextLineEl.textContent = nextLine
+          ? (settings.showHangul === false
+              ? (nextLine.english || nextLine.romanization || nextLine.hangul || nextLine.text || '')
+              : (nextLine.hangul || nextLine.text || ''))
+          : '';
+      }
+    }
 
     const progressWrapEl = overlay.querySelector('.solang-line-progress-wrap');
     if (progressWrapEl) progressWrapEl.style.display = settings.showProgressBar !== false ? 'block' : 'none';
@@ -1283,7 +1327,11 @@
       if (romanEl) romanEl.textContent = curLine.romanization || '';
       if (englishEl) englishEl.textContent = curLine.english || '';
       if (nextLineEl) {
-        nextLineEl.textContent = nextLine ? (nextLine.hangul || nextLine.text || '') : '';
+        nextLineEl.textContent = nextLine
+          ? (settings.showHangul === false
+              ? (nextLine.english || nextLine.romanization || nextLine.hangul || nextLine.text || '')
+              : (nextLine.hangul || nextLine.text || ''))
+          : '';
       }
       if (settings.lineTransition === 'fade' || settings.lineTransition === 'slide') {
         const stageEl = overlay.querySelector('.solang-lyrics-stage');
@@ -1343,6 +1391,19 @@
           const data = await res.json();
           if (data && data.settings && typeof data.settings === 'object') {
             applyServerSettings(data.settings);
+          }
+          if (
+            data &&
+            typeof data.alignedOffset === 'number' &&
+            Number.isFinite(data.alignedOffset) &&
+            vid &&
+            vid === currentVideoId &&
+            songData &&
+            getActiveOffset(vid) === 0 &&
+            Math.abs((songData.globalOffset || 0) - data.alignedOffset) > 0.05
+          ) {
+            songData.globalOffset = data.alignedOffset;
+            updateLyrics(getVideo()?.currentTime || 0);
           }
           if (data && data.commands && Array.isArray(data.commands)) {
             for (const cmd of data.commands) {
