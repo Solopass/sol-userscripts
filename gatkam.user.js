@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Alchemy Ultra - v7.8 Modular-Unified Edition
 // @namespace    http://tampermonkey.net/
-// @version      8.1.0-gatkam
+// @version      8.2.0-gatkam
 // @description  GatKam Next-gen YouTube Studio Suite with Unified Camera Engine, Viewfinder PTZ Physics, Autopilot, Live Telemetry Inspector, and Unclamped High-Speed Playback.
 // @author       Solopass
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/gatkam.user.js
@@ -2242,7 +2242,7 @@
   }
 
   // src/playback/flightrec.ts
-  var BUILD_STAMP = "ae9fad989c";
+  var BUILD_STAMP = "5d0e8cff74";
   var LOGGER_URL = "http://127.0.0.1:7917/gatkam/log";
   var QUEUE_KEY = "gatkam_flightrec_queue";
   var MAX_QUEUE = 50;
@@ -5746,6 +5746,7 @@
       byVid.set(v.id, v);
     const byId = new Map;
     const byName = new Map;
+    const watchedVideos = new Map;
     const getOrCreate = (channelId, channelName) => {
       if (channelId) {
         let s = byId.get(channelId);
@@ -5810,6 +5811,16 @@
     };
     for (const w of watches) {
       const v = byVid.get(w.videoId);
+      const ts = w.end || w.start || 0;
+      const len = v?.lengthSec || 0;
+      const covered = rangesCovered(w.ranges);
+      const watchedSec = Math.max(0, w.watchedSec || 0);
+      const isWatched = w.source === "takeout" || !!w.endedAtEnd || watchedSec >= 30 || len > 0 && (watchedSec / len >= 0.5 || covered / len >= 0.5);
+      if (isWatched && w.videoId) {
+        const prevTs = watchedVideos.get(w.videoId) || 0;
+        if (ts >= prevTs)
+          watchedVideos.set(w.videoId, ts);
+      }
       if (!v)
         continue;
       const stats = getOrCreate(v.channelId || null, v.channel || null);
@@ -5820,17 +5831,16 @@
         stats.takeoutWatches++;
       } else {
         stats.gatkamWatches++;
-        stats.watchedSec += Math.max(0, w.watchedSec || 0);
+        stats.watchedSec += watchedSec;
         stats.wallSec += Math.max(0, w.wallSec || 0);
         stats.foregroundSec += Math.max(0, w.foregroundSec || 0);
-        const len = v.lengthSec || 0;
-        if (w.endedAtEnd || len > 0 && rangesCovered(w.ranges) / len >= 0.85) {
+        if (w.endedAtEnd || len > 0 && covered / len >= 0.85) {
           stats.completedCount++;
         }
       }
-      stats.lastWatchedTs = Math.max(stats.lastWatchedTs, w.end || w.start || 0);
+      stats.lastWatchedTs = Math.max(stats.lastWatchedTs, ts);
     }
-    return { byId, byName, totalWatches: watches.length, loadedAt: now };
+    return { byId, byName, watchedVideos, totalWatches: watches.length, loadedAt: now };
   }
   async function loadHistorySnapshotFromIDB(idb = typeof indexedDB !== "undefined" ? indexedDB : undefined) {
     if (!idb)
@@ -6309,7 +6319,8 @@
     const moved = time - prevTime;
     return moved > 0 && moved <= rate * elapsedSecs * 1.5 + 0.25 ? moved : 0;
   }
-  var isVideoWatched = (vid, fraction = 0) => fraction >= 0.85 || Boolean(watchedEnoughDB[vid]) || watchHistory[vid] < watchedRuleSince;
+  var isVideoWatched = (vid, fraction = 0) => fraction >= 0.85 || Boolean(watchedEnoughDB[vid]) || watchHistory[vid] < watchedRuleSince || Boolean(historySnapshot?.watchedVideos.get(vid));
+  var getWatchedBadgeTs = (vid) => Math.max(watchHistory[vid] || 0, historySnapshot?.watchedVideos.get(vid) || 0);
   function markWatchedEnough(vid) {
     if (watchedEnoughDB[vid])
       return;
@@ -6650,15 +6661,18 @@
           el("span", { class: "gatkam-watch-dot", style: { background: "#a855f7" } }),
           el("span", { class: "gatkam-watch-text", text: "▶ Last" })
         ]);
-      } else if (watchHistory[vid]) {
-        const hrs = (Date.now() - watchHistory[vid]) / 3600000;
+      } else if (getWatchedBadgeTs(vid)) {
+        const hrs = (Date.now() - getWatchedBadgeTs(vid)) / 3600000;
         let label = "Today";
         let color = "#22c55e";
         if (hrs >= 24 && hrs <= 168) {
           label = `${Math.round(hrs / 24)}d ago`;
           color = "#00d2ff";
-        } else if (hrs > 168) {
+        } else if (hrs > 168 && hrs <= 720) {
           label = `${Math.round(hrs / 168)}w ago`;
+          color = "#f97316";
+        } else if (hrs > 720) {
+          label = `${Math.round(hrs / 720)}mo ago`;
           color = "#f97316";
         }
         badge = el("div", { class: "gatkam-watch-badge", title: `Watched ${label}` }, [
