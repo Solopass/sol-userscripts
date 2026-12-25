@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.7.0
+// @version      1.8.0
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.7.0' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.8.0' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -156,22 +156,35 @@
     showProgressBar: true,
     bgMode: 'glass', // glass, none
     bgOpacity: 72, // 0..100
+    bgBlur: 0, // 0..20 px
+    borderOpacity: 18, // 0..100
     borderRadius: 16, // 0..28 px
+    paddingX: 20, // 8..48 px
+    paddingY: 8, // 4..24 px
     dockPosition: 'bottom', // bottom, top
+    avoidControls: true,
+    hideWhenIdle: false,
+    showOffsetBadge: true,
     textAlign: 'center', // left, center, right
     maxWidth: 'normal', // compact, normal, wide
     verticalMargin: 36, // 0..180 px
     fullscreenScale: 100, // 75..150 %
     fullscreenMargin: 56, // 0..180 px
+    globalDefaultOffset: 0, // -5..5 s
     fontSize: 'md', // sm, md, lg, xl
     textScale: 100, // 75..150 %
     englishScale: 100, // 70..130 %
     fontFamily: 'system', // system, noto, pretendard, rounded, mono
     fontWeight: 'extrabold', // medium, bold, extrabold
+    letterSpacing: -0.01, // -0.05..0.15 em
+    lineHeight: 1.35, // 1.1..1.8
+    englishTransform: 'none', // none, uppercase, lowercase
     maxLines: 'auto', // auto, single
     lineTransition: 'none', // none, fade, slide
     edgeStyle: 'shadow', // none, shadow, outline, glow
     lineGap: 3, // 0..16 px
+    progressHeight: 2, // 1..6 px
+    progressWidth: 60, // 30..100 %
     englishItalic: true,
     nextLineOpacity: 55, // 20..100 %
     hangulColor: '#ffffff',
@@ -205,22 +218,35 @@
     'showProgressBar',
     'bgMode',
     'bgOpacity',
+    'bgBlur',
+    'borderOpacity',
     'borderRadius',
+    'paddingX',
+    'paddingY',
     'dockPosition',
+    'avoidControls',
+    'hideWhenIdle',
+    'showOffsetBadge',
     'textAlign',
     'maxWidth',
     'verticalMargin',
     'fullscreenScale',
     'fullscreenMargin',
+    'globalDefaultOffset',
     'fontSize',
     'textScale',
     'englishScale',
     'fontFamily',
     'fontWeight',
+    'letterSpacing',
+    'lineHeight',
+    'englishTransform',
     'maxLines',
     'lineTransition',
     'edgeStyle',
     'lineGap',
+    'progressHeight',
+    'progressWidth',
     'englishItalic',
     'nextLineOpacity',
     'hangulColor',
@@ -324,7 +350,11 @@
   styleEl.textContent = `
     #solang-karaoke-overlay {
       --solang-bg-alpha: 0.72;
+      --solang-blur: 0px;
+      --solang-border-alpha: 0.18;
       --solang-radius: 16px;
+      --solang-pad-x: 20px;
+      --solang-pad-y: 8px;
       --solang-windowed-margin-v: 36px;
       --solang-fullscreen-margin-v: 56px;
       --solang-margin-v: var(--solang-windowed-margin-v);
@@ -334,7 +364,12 @@
       --solang-english-scale: 1;
       --solang-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", "Malgun Gothic", sans-serif;
       --solang-weight: 800;
+      --solang-letter-spacing: -0.01em;
+      --solang-line-height: 1.35;
+      --solang-english-transform: none;
       --solang-line-gap: 3px;
+      --solang-progress-height: 2px;
+      --solang-progress-width: 60%;
       --solang-text-align: center;
       --solang-hangul-color: #ffffff;
       --solang-roman-color: #38bdf8;
@@ -352,10 +387,10 @@
       z-index: 2000;
       min-width: 280px;
       max-width: var(--solang-max-width);
-      padding: 8px 20px 10px;
+      padding: var(--solang-pad-y) var(--solang-pad-x) calc(var(--solang-pad-y) + 2px);
       border-radius: var(--solang-radius);
       background: rgba(8, 12, 24, var(--solang-bg-alpha));
-      border: 1px solid rgba(255, 255, 255, calc(var(--solang-bg-alpha) * 0.18));
+      border: 1px solid rgba(255, 255, 255, calc(var(--solang-bg-alpha) * var(--solang-border-alpha)));
       box-shadow: 0 10px 28px -10px rgba(0, 0, 0, calc(var(--solang-bg-alpha) * 0.75));
       color: #fff;
       font-family: var(--solang-font-family);
@@ -386,8 +421,18 @@
       --solang-margin-v: var(--solang-fullscreen-margin-v);
     }
 
+    #solang-karaoke-overlay.solang-has-blur:not(.solang-bg-none) {
+      backdrop-filter: blur(var(--solang-blur));
+      -webkit-backdrop-filter: blur(var(--solang-blur));
+    }
+
+    #solang-karaoke-overlay.solang-idle:not(:hover):not(.solang-drawer-open) {
+      opacity: 0;
+      pointer-events: none;
+    }
+
     /* Auto-dodge YouTube bottom scrubber/controls when visible */
-    #movie_player:not(.ytp-autohide) #solang-karaoke-overlay.solang-docked:not(.solang-dock-top) {
+    #movie_player:not(.ytp-autohide) #solang-karaoke-overlay.solang-docked:not(.solang-dock-top):not(.solang-no-dodge) {
       bottom: max(92px, var(--solang-margin-v));
     }
 
@@ -661,7 +706,8 @@
 
     .solang-hangul {
       font-weight: var(--solang-weight);
-      letter-spacing: -0.01em;
+      letter-spacing: var(--solang-letter-spacing);
+      line-height: var(--solang-line-height);
       color: var(--solang-hangul-color);
       text-shadow: var(--solang-edge-shadow);
       transition: color 0.15s ease;
@@ -681,6 +727,7 @@
       opacity: 0.92;
       margin-top: var(--solang-line-gap);
       font-style: var(--solang-english-style);
+      text-transform: var(--solang-english-transform);
       text-shadow: var(--solang-edge-shadow);
     }
 
@@ -700,8 +747,8 @@
 
     /* Slim Active-Line Progress Underline */
     .solang-line-progress-wrap {
-      width: 60%;
-      height: 2px;
+      width: var(--solang-progress-width);
+      height: var(--solang-progress-height);
       background: rgba(255, 255, 255, 0.16);
       border-radius: 9999px;
       margin: calc(var(--solang-line-gap) + 3px) auto 0;
@@ -1087,7 +1134,15 @@
 
     // Apply Solang-managed appearance CSS variables
     const bgAlpha = Math.max(0, Math.min(100, Number(settings.bgOpacity ?? 72))) / 100;
+    const bgBlur = Math.max(0, Math.min(20, Number(settings.bgBlur ?? 0)));
+    const borderAlpha = Math.max(0, Math.min(100, Number(settings.borderOpacity ?? 18))) / 100;
     const radiusPx = Math.max(0, Math.min(28, Number(settings.borderRadius ?? 16)));
+    const padX = Math.max(8, Math.min(48, Number(settings.paddingX ?? 20)));
+    const padY = Math.max(4, Math.min(24, Number(settings.paddingY ?? 8)));
+    const letterSpacing = Math.max(-0.05, Math.min(0.15, Number(settings.letterSpacing ?? -0.01)));
+    const lineHeight = Math.max(1.1, Math.min(1.8, Number(settings.lineHeight ?? 1.35)));
+    const progressHeight = Math.max(1, Math.min(6, Number(settings.progressHeight ?? 2)));
+    const progressWidth = Math.max(30, Math.min(100, Number(settings.progressWidth ?? 60)));
     const marginV = Math.max(0, Math.min(180, Number(settings.verticalMargin ?? 36)));
     const fullscreenMarginV = Math.max(0, Math.min(180, Number(settings.fullscreenMargin ?? 56)));
     const textScale = Math.max(75, Math.min(150, Number(settings.textScale ?? 100))) / 100;
@@ -1117,7 +1172,16 @@
     };
 
     overlay.style.setProperty('--solang-bg-alpha', String(bgAlpha));
+    overlay.style.setProperty('--solang-blur', `${bgBlur}px`);
+    overlay.style.setProperty('--solang-border-alpha', String(borderAlpha));
     overlay.style.setProperty('--solang-radius', `${radiusPx}px`);
+    overlay.style.setProperty('--solang-pad-x', `${padX}px`);
+    overlay.style.setProperty('--solang-pad-y', `${padY}px`);
+    overlay.style.setProperty('--solang-letter-spacing', `${letterSpacing}em`);
+    overlay.style.setProperty('--solang-line-height', String(lineHeight));
+    overlay.style.setProperty('--solang-english-transform', settings.englishTransform || 'none');
+    overlay.style.setProperty('--solang-progress-height', `${progressHeight}px`);
+    overlay.style.setProperty('--solang-progress-width', `${progressWidth}%`);
     overlay.style.setProperty('--solang-windowed-margin-v', `${marginV}px`);
     overlay.style.setProperty('--solang-fullscreen-margin-v', `${fullscreenMarginV}px`);
     overlay.style.setProperty('--solang-windowed-scale', String(textScale));
@@ -1137,6 +1201,9 @@
     overlay.style.setProperty('--solang-edge-shadow', edgeMap[settings.edgeStyle] || edgeMap.shadow);
 
     overlay.classList.toggle('solang-bg-none', settings.bgMode === 'none');
+    overlay.classList.toggle('solang-has-blur', bgBlur > 0);
+    overlay.classList.toggle('solang-no-dodge', settings.avoidControls === false);
+    if (!settings.hideWhenIdle) overlay.classList.remove('solang-idle');
     overlay.classList.toggle('solang-max-single', settings.maxLines === 'single');
     overlay.classList.toggle('solang-transition-fade', settings.lineTransition === 'fade');
     overlay.classList.toggle('solang-transition-slide', settings.lineTransition === 'slide');
@@ -1157,7 +1224,7 @@
     const offsetEl = overlay.querySelector('#solang-offset-indicator');
     const activeOffset = getActiveOffset(getVideoId() || currentVideoId);
     if (offsetEl) {
-      if (activeOffset !== 0) {
+      if (settings.showOffsetBadge !== false && activeOffset !== 0) {
         offsetEl.style.display = 'inline';
         const sign = activeOffset > 0 ? '+' : '';
         offsetEl.textContent = `${sign}${activeOffset.toFixed(1)}s`;
@@ -1287,7 +1354,7 @@
   function updateLyrics(videoTime) {
     if (!songData || !songData.lyrics || !songData.lyrics.length) return;
 
-    const netOffset = (songData.globalOffset || 0) + getActiveOffset(currentVideoId);
+    const netOffset = (songData.globalOffset || 0) + Number(settings.globalDefaultOffset || 0) + getActiveOffset(currentVideoId);
     const effTime = Math.max(0, videoTime - netOffset);
 
     const hangulEl = overlay.querySelector('#solang-hangul');
@@ -1343,17 +1410,20 @@
       }
     }
 
-    // Line progress bar percentage
-    if (progressFill) {
-      if (activeLineIndex >= 0 && activeLineIndex < songData.lyrics.length) {
-        const curLine = songData.lyrics[activeLineIndex];
+    // Line progress bar percentage & idle silence detection
+    if (activeLineIndex >= 0 && activeLineIndex < songData.lyrics.length) {
+      const curLine = songData.lyrics[activeLineIndex];
+      const isLineActive = effTime >= curLine.startTime - 0.5 && effTime <= curLine.endTime + 1.5;
+      overlay.classList.toggle('solang-idle', Boolean(settings.hideWhenIdle && !isLineActive));
+      if (progressFill) {
         const duration = Math.max(0.5, curLine.endTime - curLine.startTime);
         const elapsed = Math.max(0, effTime - curLine.startTime);
         const pct = Math.min(100, Math.max(0, (elapsed / duration) * 100));
         progressFill.style.width = `${pct}%`;
-      } else {
-        progressFill.style.width = '0%';
       }
+    } else {
+      overlay.classList.toggle('solang-idle', Boolean(settings.hideWhenIdle));
+      if (progressFill) progressFill.style.width = '0%';
     }
   }
 
