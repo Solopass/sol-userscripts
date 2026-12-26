@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      2.12.0
-// @description  Local-first K-pop outfit rater for YouTube watch and live pages: capture portraits, crop, rate, annotate, and export summary cards.
+// @version      3.0.0
+// @description  Captures K-pop stage outfits from YouTube: detects the song, group and show, grabs photos, sorts them to members and sends them to the Fit Rater app.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @match        https://www.youtube.com/*
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '2.12.0'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '3.0.0'; // Shown in the panel; keep in step with @version
   const IN_APP = false; // The Fit Rater app is built from this file, with this set to true
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
@@ -125,31 +125,6 @@
       [30, '1/30 second (most videos)'],
       [60, '1/60 second (60 fps videos)'],
     ],
-    cardTheme: [
-      ['violet', 'Violet'],
-      ['rose', 'Rose'],
-      ['sky', 'Sky'],
-      ['mint', 'Mint'],
-      ['gold', 'Gold'],
-      ['light', 'Light'],
-      ['custom', 'Custom'],
-    ],
-    photoSize: [
-      ['standard', 'Standard'],
-      ['big', 'Big photos'],
-    ],
-    lookColors: [
-      ['own', 'Original'],
-      ['photo', 'From the top photo'],
-    ],
-    cardColumns: [
-      [0, 'Automatic'],
-      [1, '1 column'],
-      [2, '2 columns'],
-      [3, '3 columns'],
-      [4, '4 columns'],
-      [5, '5 columns'],
-    ],
     logLevel: [
       ['all', 'Everything'],
       ['problems', 'Only problems'],
@@ -164,96 +139,26 @@
   const NAV_RETRY_INTERVAL_MS = 250;
   const NAV_RETRY_MAX_MS = 3000;
 
-  const DEFAULT_TAGS = [
-    'Best fit',
-    'Cute fit',
-    'Cool fit',
-    'Elegant',
-    'Sporty',
-    'Y2K',
-    'Unique',
-    'Colors',
-    'Accessories',
-    'Hair carries',
-    'Makeup',
-    'Styling',
-    'Stage presence',
-    'Needs work',
-  ];
   // Presets that were renamed. Saved sessions and captures switch to the new name.
   const RENAMED_TAGS = { Outfit: 'Cute fit' };
-  const MAX_PRESET_TAGS = 40;
-  const MAX_TAG_LENGTH = 40;
 
   // Lowest score for each tier. Anything under C is D.
   const DEFAULT_TIER_CUTS = { S: 9, A: 8, B: 7, C: 6 };
   let tierCuts = DEFAULT_TIER_CUTS;
 
-  // Card colors. `accent` marks the average and A tier.
-  const CARD_THEMES = {
-    violet: { bg: ['#0f0f14', '#15151d', '#0d0d12'], text: '#f8fafc', sub: '#a1a1aa', accent: '#8b5cf6', pill: '#241b3d', mvp: '#fbbf24', line: 'rgba(255,255,255,0.08)', empty: '#22222a' },
-    rose: { bg: ['#160d12', '#22111b', '#120a0f'], text: '#fff1f5', sub: '#c4a3b0', accent: '#f43f5e', pill: '#3d1526', mvp: '#fda4af', line: 'rgba(255,255,255,0.08)', empty: '#2a1c23' },
-    sky: { bg: ['#0a1018', '#0f1b2b', '#080d14'], text: '#f0f9ff', sub: '#94a9bd', accent: '#38bdf8', pill: '#0f2a43', mvp: '#7dd3fc', line: 'rgba(255,255,255,0.08)', empty: '#1a2533' },
-    mint: { bg: ['#0a120f', '#0f1f19', '#08100d'], text: '#ecfdf5', sub: '#93b3a6', accent: '#34d399', pill: '#0f3226', mvp: '#6ee7b7', line: 'rgba(255,255,255,0.08)', empty: '#1a2a23' },
-    gold: { bg: ['#13100a', '#1f1a0f', '#0f0d08'], text: '#fefce8', sub: '#b8ad8c', accent: '#d4a017', pill: '#3a2f0e', mvp: '#fcd34d', line: 'rgba(255,255,255,0.08)', empty: '#28231a' },
-    light: { bg: ['#ffffff', '#f4f2fa', '#ebe8f5'], text: '#18181b', sub: '#52525b', accent: '#7c3aed', pill: '#ede9fe', mvp: '#b45309', line: 'rgba(0,0,0,0.1)', empty: '#d4d4d8', isLight: true },
-  };
-
-  // Export card layouts, as [value, label]
-  const CARD_LAYOUTS = [
-    ['grid', 'Grid Card'],
-    ['tierlist', 'Tier List'],
-    ['lookbook', 'Lookbook'],
-    ['photocard', 'Photocards'],
-    ['musicshow', 'Music show'],
-    ['wall', 'Photo wall'],
-    ['solo', 'One per member'],
-    ['frames', 'Full frames'],
-  ];
-
-  // What a saved setup remembers: how pictures are taken and how the card looks
-  // The part of a setup that belongs to the card. Export presets save and apply only these.
-  const CARD_SETUP_KEYS = ['cardLayout', 'cardAspect', 'cardTheme', 'photoSize', 'lookColors', 'customThemeBg', 'customThemeAccent', 'cardColumns', 'cardAccentFrame', 'cardWatermark', 'showVideoUrlOnCard', 'showRankStrip', 'showAverage', 'showMvp', 'showScores', 'showNotesOnCard', 'includeMissing'];
-  const SETUP_KEYS = ['captureFormat', 'captureMaxWidth', 'burstCount', 'burstSpacing', ...CARD_SETUP_KEYS];
+  // What a saved setup remembers: how pictures are taken, and in the app also how the card looks
+  const SETUP_KEYS = ['captureFormat', 'captureMaxWidth', 'burstCount', 'burstSpacing'];
   const BUILT_IN_SETUPS = [
     { name: 'Quick', values: { captureFormat: 'jpeg', captureMaxWidth: 1280, burstCount: 3, burstSpacing: 200 } },
     { name: 'Full quality', values: { captureFormat: 'png', captureMaxWidth: 0, burstCount: 9, burstSpacing: 100 } },
   ];
   const MAX_SETUPS = 12;
 
-  const CARD_PRESETS = {
-    '4:5': {
-      id: '4:5',
-      width: 1080,
-      height: 1350,
-      margin: 24,
-      gap: 16,
-      headerH: 160,
-      footerH: 60,
-    },
-    '1:1': {
-      id: '1:1',
-      width: 1080,
-      height: 1080,
-      margin: 24,
-      gap: 16,
-      headerH: 120,
-      footerH: 60,
-    },
-  };
-
   const FONT_STACK =
     '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", sans-serif';
 
   const DEFAULT_SETTINGS = {
     schemaVersion: SCHEMA_VERSION,
-    cardAspect: '4:5',
-    ratingMode: 'score', // 'score' | 'tier'
-    includeMissing: true,
-    showNotesOnCard: true,
-    handle: '',
-    cardFooter: '',
-    cardEraBadge: '',
     autoDeleteSessions: false, // Off: saved sessions stay until deleted by hand
     maxSessions: 10,
     maxStaging: 48,
@@ -263,20 +168,9 @@
     ...Object.fromEntries(Object.entries(SETTING_OPTIONS).map(([key, opts]) => [key, opts[0][0]])),
     zipDetails: true,
     videoMessages: true,
-    showAverage: true,
-    showMvp: true,
-    showScores: true,
-    showRankStrip: false,
-    cardAccentFrame: 'none',
-    cardWatermark: false,
-    showVideoUrlOnCard: false,
-    cardLayout: 'grid',
-    customThemeBg: '#0f0f14',
-    customThemeAccent: '#8b5cf6',
     startWithRoster: true,
     tierCuts: null, // null = DEFAULT_TIER_CUTS
     setups: [], // Saved by name: [{ name, values }]
-    tags: null, // null = DEFAULT_TAGS
     poppedOut: false,
     popoutPlace: null, // { w, h } plus { x, y } once the person has moved the window
     hotkeys: {
@@ -285,7 +179,6 @@
       burst: { code: 'Backslash', alt: false, shift: false, ctrl: false, enabled: true },
       stepBack: { code: 'BracketLeft', alt: false, shift: false, ctrl: false, enabled: true },
       stepForward: { code: 'BracketRight', alt: false, shift: false, ctrl: false, enabled: true },
-      rate: { code: 'KeyR', alt: true, shift: true, ctrl: false, enabled: true },
       captureSlotsEnabled: true, // Shift+Digit1..9 by default
       slotModifiers: { alt: false, shift: true, ctrl: false },
     },
@@ -939,59 +832,6 @@
     return times;
   }
 
-  // Keys for the first 14 tags while rating. They skip S, A, B, C and D, which set tiers.
-  const RATE_TAG_KEYS = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 'F', 'G', 'H', 'J'];
-
-  // What one key press does while rating, or null if the key isn't used there
-  function rateKeyAction(code) {
-    const digit = /^(?:Digit|Numpad)([0-9])$/.exec(code);
-    if (digit) return { type: 'score', value: Number(digit[1]) || 10 };
-    if (code === 'Period' || code === 'NumpadDecimal') return { type: 'half' };
-    if (code === 'Backspace' || code === 'Delete') return { type: 'clear' };
-    if (code === 'ArrowLeft' || code === 'ArrowUp') return { type: 'move', by: -1 };
-    if (code === 'ArrowRight' || code === 'ArrowDown' || code === 'Enter') return { type: 'move', by: 1 };
-    if (code === 'KeyN') return { type: 'note' };
-    if (code === 'KeyL') return { type: 'favorite' };
-    if (code === 'Escape') return { type: 'exit' };
-    const letter = /^Key([A-Z])$/.exec(code);
-    if (!letter) return null;
-    if ('SABCD'.includes(letter[1])) return { type: 'tier', value: letter[1] };
-    const tag = RATE_TAG_KEYS.indexOf(letter[1]);
-    return tag === -1 ? null : { type: 'tag', index: tag };
-  }
-
-  // 8 becomes 8.5 and back again. 10 has no half above it.
-  function toggleHalf(score) {
-    if (score === null || score === undefined || score >= 10) return score;
-    return Number.isInteger(score) ? score + 0.5 : score - 0.5;
-  }
-
-  // Sessions matching every filter. Member, tag and score filters must all hold for one member.
-  function searchSessions(sessions, query, groupNames) {
-    const words = normalizeText(query.text || '').split(' ').filter(Boolean);
-    const minScore = Number(query.minScore) || 0;
-    const perMember = Boolean(query.member || query.tag || query.favorite || minScore);
-    const out = [];
-    for (const s of sessions) {
-      if (query.group && s.groupId !== query.group) continue;
-      const all = s.order.map((id) => s.members[id]).filter(Boolean);
-      const meta = s.meta || {};
-      const haystack = normalizeText([
-        s.videoId, groupNames[s.groupId] || '', meta.song, meta.show, meta.date, meta.videoTitle,
-        ...all.map((m) => `${m.name} ${m.typedName || ''} ${m.note || ''}`),
-      ].join(' '));
-      if (!words.every((w) => haystack.includes(w))) continue;
-      const matched = !perMember ? [] : all.filter((m) =>
-        (!query.member || m.name === query.member) &&
-        (!query.tag || (Array.isArray(m.tags) && m.tags.includes(query.tag))) &&
-        (!query.favorite || m.favorite) &&
-        (!minScore || (m.score !== null && m.score >= minScore)));
-      if (perMember && matched.length === 0) continue;
-      out.push({ session: s, matched });
-    }
-    return out;
-  }
-
   function renameTags(tags) {
     return Array.isArray(tags) ? [...new Set(tags.map((t) => (Object.hasOwn(RENAMED_TAGS, t) ? RENAMED_TAGS[t] : t)))] : [];
   }
@@ -1017,485 +857,12 @@
   }
 
   // =========================================================================
-  // 4. Layout Solver (Pure)
-  // =========================================================================
-  function solveGrid(count, aspectKey, columns) {
-    const preset = CARD_PRESETS[aspectKey] || CARD_PRESETS['4:5'];
-    const innerW = preset.width - preset.margin * 2;
-    const innerH = preset.height - preset.margin * 2 - preset.headerH - preset.footerH;
-    const gap = preset.gap;
-
-    const n = Math.max(0, Math.floor(count));
-    if (n === 0) {
-      return {
-        preset,
-        innerW,
-        innerH,
-        cols: 1,
-        rows: 0,
-        rowCounts: [],
-        tileW: innerW,
-        tileH: innerH,
-        tileAspect: innerW / innerH,
-        tiles: [],
-      };
-    }
-
-    const candidates = [];
-    const MIN_RATIO = 0.6;
-    const MAX_RATIO = 1.0;
-
-    const fixed = columns ? Math.min(columns, n) : 0;
-    for (let cols = 1; cols <= n; cols++) {
-      const rows = Math.ceil(n / cols);
-      const lastRowCount = n - cols * (rows - 1);
-      if (fixed ? cols !== fixed : n >= 5 && lastRowCount === 1) continue;
-
-      const cellW = (innerW - gap * (cols - 1)) / cols;
-      const cellH = (innerH - gap * (rows - 1)) / rows;
-      if (cellW <= 0 || cellH <= 0) continue;
-
-      // Fit tile inside cell while clamping aspect ratio tileW/tileH to [0.6, 1.0]
-      let tileW = cellW;
-      let tileH = cellH;
-      const cellRatio = cellW / cellH;
-      if (cellRatio < MIN_RATIO) {
-        tileH = cellW / MIN_RATIO;
-      } else if (cellRatio > MAX_RATIO) {
-        tileW = cellH * MAX_RATIO;
-      }
-
-      const emptySlots = cols * rows - n;
-      candidates.push({
-        cols,
-        rows,
-        tileW,
-        tileH,
-        ratio: tileW / tileH,
-        area: tileW * tileH,
-        emptySlots,
-      });
-    }
-
-    const pool = candidates.length > 0 ? candidates : [{
-      cols: n,
-      rows: 1,
-      tileW: (innerW - gap * (n - 1)) / n,
-      tileH: innerH,
-      ratio: ((innerW - gap * (n - 1)) / n) / innerH,
-      area: ((innerW - gap * (n - 1)) / n) * innerH,
-      emptySlots: 0,
-    }];
-
-    pool.sort((a, b) => {
-      const areaDiff = b.area - a.area;
-      if (Math.abs(areaDiff) > 0.5) return areaDiff;
-      return a.emptySlots - b.emptySlots;
-    });
-
-    const best = pool[0];
-    const rowCounts = [];
-    let remaining = n;
-    for (let r = 0; r < best.rows; r++) {
-      const c = Math.min(best.cols, remaining);
-      rowCounts.push(c);
-      remaining -= c;
-    }
-
-    const gridStartY = preset.margin + preset.headerH;
-    const totalGridH = best.rows * best.tileH + (best.rows - 1) * gap;
-    const offsetY = gridStartY + Math.max(0, (innerH - totalGridH) / 2);
-
-    const tiles = [];
-    let idx = 0;
-    for (let r = 0; r < rowCounts.length; r++) {
-      const cnt = rowCounts[r];
-      const rowW = cnt * best.tileW + (cnt - 1) * gap;
-      const startX = preset.margin + (innerW - rowW) / 2;
-      const y = offsetY + r * (best.tileH + gap);
-      for (let c = 0; c < cnt; c++) {
-        tiles.push({
-          index: idx++,
-          row: r,
-          col: c,
-          x: startX + c * (best.tileW + gap),
-          y,
-          w: best.tileW,
-          h: best.tileH,
-        });
-      }
-    }
-
-    return {
-      preset,
-      innerW,
-      innerH,
-      cols: best.cols,
-      rows: best.rows,
-      rowCounts,
-      tileW: best.tileW,
-      tileH: best.tileH,
-      tileAspect: best.ratio,
-      tiles,
-    };
-  }
-
-  // =========================================================================
-  // 4b. Look Layouts (Pure). Lookbook, Photocard and Music show cards.
+  // 4. Looks (Pure). The panel wears them here, and the app draws cards in them.
   // =========================================================================
   const LOOK_LAYOUTS = ['lookbook', 'photocard', 'musicshow'];
-  const PHOTOCARD_RATIO = 1.56; // Height over width of a whole photocard, border included
-  const PHOTOCARD_PHOTO = 0.7; // Width over height of the photo in it
-
-  // Best score first, favorites winning ties. Fits that are still equal share a place.
-  // Without scores it is just the session's order.
-  function rankMembers(members, showScores) {
-    if (!showScores) return members.map((m) => ({ member: m, place: 0 }));
-    const value = (m) => normalizeScore(m.score) ?? -1;
-    const sorted = [...members].sort(compareFits);
-    return sorted.map((m) => ({
-      member: m,
-      place: value(m) < 0 ? 0 : sorted.findIndex((x) => compareFits(x, m) === 0) + 1,
-    }));
-  }
-
-  function solveLookbook(count, aspectKey) {
-    const width = 1080;
-    const height = aspectKey === '1:1' ? 1080 : 1350;
-    const n = Math.max(1, count);
-    const top = aspectKey === '1:1' ? 188 : 236;
-    const footer = 58;
-    const gap = 4;
-    let best = null;
-    for (let rows = 1; rows <= Math.min(4, n); rows++) {
-      const cols = Math.ceil(n / rows);
-      if (Math.ceil(n / cols) !== rows) continue;
-      const w = (width - gap * (cols - 1)) / cols;
-      const numeral = Math.min(132, w * 0.5, rows > 2 ? 60 : rows > 1 ? 88 : 132);
-      const name = clamp(numeral * 0.24, 17, 27);
-      const caption = Math.round(numeral * 0.86 + name * 1.35 + clamp(name * 0.72, 14, 19) * (rows > 2 ? 1.5 : 2.6) + 14);
-      const photoH = (height - top - footer) / rows - caption;
-      // A standing person is about three times as tall as they are wide
-      const shown = Math.min(photoH, w * 2);
-      if (photoH > 60 && (!best || shown > best.shown)) best = { rows, cols, w, photoH, caption, numeral, name, shown };
-    }
-    const tiles = Array.from({ length: Math.max(0, count) }, (_, i) => ({
-      x: (i % best.cols) * (best.w + gap),
-      y: top + Math.floor(i / best.cols) * (best.photoH + best.caption),
-      w: best.w,
-      h: best.photoH,
-    }));
-    return { width, height, top, footer, ...best, tiles };
-  }
-
-  // The first tile is the big one
-  function solvePhotocards(count, aspectKey) {
-    const width = 1080;
-    const height = aspectKey === '1:1' ? 1080 : 1350;
-    const n = Math.max(0, count);
-    const margin = 58;
-    const top = aspectKey === '1:1' ? 196 : 250;
-    const bottom = height - 150;
-    const box = (x, y, h) => ({ x, y, w: h / PHOTOCARD_RATIO, h });
-    if (n === 0) return { width, height, top, tiles: [], columns: 0 };
-    if (n <= 4) {
-      const heroH = bottom - top;
-      const hero = box(margin, top, heroH);
-      if (n === 1) return { width, height, top, tiles: [box((width - hero.w) / 2, top, heroH)], columns: 1 };
-      const rest = n - 1;
-      const left = margin + hero.w + 44;
-      const roomW = width - margin - left;
-      const gap = 30;
-      const roomH = height - margin * 2;
-      const h = Math.min((roomH - gap * (rest - 1)) / rest, roomW * PHOTOCARD_RATIO);
-      const used = h * rest + gap * (rest - 1);
-      const tiles = [hero];
-      for (let i = 0; i < rest; i++) {
-        const w = h / PHOTOCARD_RATIO;
-        tiles.push(box(left + (roomW - w) / 2, (height - used) / 2 + i * (h + gap), h));
-      }
-      return { width, height, top, tiles, columns: 1 };
-    }
-    // The big card covers two rows and two columns of the small ones
-    let best = null;
-    const gap = 20;
-    for (let cols = 3; cols <= 8; cols++) {
-      const rows = Math.max(2, Math.ceil((n + 3) / cols));
-      const w = Math.min((width - margin * 2 - gap * (cols - 1)) / cols, ((bottom - top - gap * (rows - 1)) / rows) / PHOTOCARD_RATIO);
-      if (!best || w > best.w) best = { cols, rows, w };
-    }
-    const { cols, rows, w } = best;
-    const h = w * PHOTOCARD_RATIO;
-    const x0 = (width - (cols * w + (cols - 1) * gap)) / 2;
-    const y0 = top + (bottom - top - (rows * h + (rows - 1) * gap)) / 2;
-    const heroH = Math.min(h * 2 + gap, (w * 2 + gap) * PHOTOCARD_RATIO);
-    const tiles = [box(x0 + (w * 2 + gap - heroH / PHOTOCARD_RATIO) / 2, y0, heroH)];
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols && tiles.length < n; c++) {
-        if (r < 2 && c < 2) continue;
-        tiles.push(box(x0 + c * (w + gap), y0 + r * (h + gap), h));
-      }
-    }
-    return { width, height, top, tiles, columns: cols };
-  }
-
-  // The first tile is the winner's photo, the rest are the small ones in the ranking
-  function solveMusicShow(count, aspectKey) {
-    const width = 1080;
-    const height = aspectKey === '1:1' ? 1080 : 1350;
-    const n = Math.max(0, count);
-    const rest = Math.max(0, n - 1);
-    const cols = rest > 4 ? 2 : 1;
-    const lines = Math.ceil(rest / cols);
-    const footer = 74;
-    const hero = rest === 0 ? height - footer : aspectKey === '1:1' ? 640 : 830;
-    const slant = 40;
-    const y0 = hero + 34;
-    const gap = 14;
-    const rowH = lines ? Math.min(118, (height - footer - y0 - gap * (lines - 1)) / lines) : 0;
-    const tiles = n ? [{ x: 330, y: 0, w: 750, h: hero - slant * 0.3 }] : [];
-    const colW = (width - 104 - (cols - 1) * 40) / cols;
-    const rows = [];
-    for (let i = 0; i < rest; i++) {
-      const x = 52 + Math.floor(i / lines) * (colW + 40);
-      const y = y0 + (i % lines) * (rowH + gap);
-      rows.push({ x, y, w: colW, h: rowH });
-      tiles.push({ x: x + rowH * 0.68, y, w: rowH * 1.3, h: rowH });
-    }
-    return { width, height, hero, slant, footer, rowH, rows, tiles };
-  }
-
-  // Layouts made of photos first. 'solo' is one member per picture, 'frames' shows whole video frames.
-  const PHOTO_LAYOUTS = ['wall', 'solo', 'frames'];
-  const BIG_CARD_BORDER = 9;
-  const BIG_CARD_NAME = 48;
-
-  function isLookLayout(key) {
-    return LOOK_LAYOUTS.includes(key) || PHOTO_LAYOUTS.includes(key);
-  }
-
-  // Fills an area with full rows. Earlier rows hold fewer photos, so those are bigger.
-  // Picks the row count that shows a standing person largest without cropping to a thin strip.
-  function fillRows(count, area, gap, caption) {
-    let best = null;
-    for (let rows = 1; rows <= count; rows++) {
-      const small = Math.floor(count / rows);
-      const wide = rows - (count % rows); // Rows holding the smaller number
-      const h = (area.h - gap * (rows - 1)) / rows - caption;
-      const w = (area.w - gap * (Math.ceil(count / rows) - 1)) / Math.ceil(count / rows);
-      const shown = Math.min(h, w * 1.58);
-      if (h > 0 && (!best || shown > best.shown)) best = { rows, small, wide, h, shown };
-    }
-    const tiles = [];
-    for (let r = 0; best && r < best.rows; r++) {
-      const n = r < best.wide ? best.small : best.small + 1;
-      const w = (area.w - gap * (n - 1)) / n;
-      for (let c = 0; c < n; c++) tiles.push({ x: area.x + c * (w + gap), y: area.y + r * (best.h + caption + gap), w, h: best.h });
-    }
-    return tiles;
-  }
-
-  function solveBigPhotos(layout, count, aspectKey) {
-    const width = 1080;
-    const height = aspectKey === '1:1' ? 1080 : 1350;
-    const n = Math.max(0, count);
-    if (layout === 'frames') {
-      const top = 108;
-      const gap = 6;
-      const cols = n > 8 ? 2 : 1;
-      const w = (width - gap * (cols - 1)) / cols;
-      const h = (w * 9) / 16;
-      const tiles = Array.from({ length: n }, (_, i) => ({ x: (i % cols) * (w + gap), y: top + Math.floor(i / cols) * (h + gap), w, h }));
-      // An odd one out gets the full width, at the top
-      if (cols === 2 && n % 2) {
-        const full = (width * 9) / 16;
-        tiles[0] = { x: 0, y: top, w: width, h: full };
-        for (let i = 1; i < n; i++) tiles[i] = { x: ((i - 1) % 2) * (w + gap), y: top + full + gap + Math.floor((i - 1) / 2) * (h + gap), w, h };
-      }
-      const last = tiles[n - 1];
-      return { width, height: Math.round(last ? last.y + last.h : 300), top, tiles };
-    }
-    if (layout === 'solo') return { width, height, tiles: n ? [{ x: 0, y: 0, w: width, h: height }] : [] };
-    if (layout === 'wall') return { width, height, tiles: fillRows(n, { x: 0, y: 50, w: width, h: height - 50 }, 4, 0) };
-    if (layout === 'photocard') {
-      const top = 96;
-      return { width, height, top, tiles: fillRows(n, { x: 18, y: top, w: width - 36, h: height - top - 18 }, 14, 0) };
-    }
-    if (layout === 'lookbook') {
-      const top = 112;
-      const caption = 60;
-      return { width, height, top, caption, tiles: fillRows(n, { x: 0, y: top, w: width, h: height - top }, 4, caption) };
-    }
-    const top = 112;
-    const caption = 46;
-    const heroCaption = 128;
-    const rest = n - 1;
-    const heroW = rest < 1 ? width : rest <= 4 ? 640 : 560;
-    const tiles = n ? [{ x: 0, y: top, w: heroW, h: height - top - heroCaption }] : [];
-    if (rest > 0) tiles.push(...fillRows(rest, { x: heroW + 6, y: top, w: width - heroW - 6, h: height - top }, 6, caption));
-    return { width, height, top, caption, heroCaption, tiles };
-  }
-
-  function solveLook(layout, count, aspectKey, big) {
-    if (big || PHOTO_LAYOUTS.includes(layout)) return solveBigPhotos(layout, count, aspectKey);
-    if (layout === 'lookbook') return solveLookbook(count, aspectKey);
-    if (layout === 'photocard') return solvePhotocards(count, aspectKey);
-    return solveMusicShow(count, aspectKey);
-  }
-
-  function hslToHex(h, s, l) {
-    const f = (k0) => {
-      const k = (k0 + h / 30) % 12;
-      const v = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
-      return Math.round(v * 255).toString(16).padStart(2, '0');
-    };
-    return `#${f(0)}${f(8)}${f(4)}`;
-  }
-
-  function hexLuminance(hex) {
-    const c = [1, 3, 5].map((i) => {
-      const v = parseInt(hex.slice(i, i + 2), 16) / 255;
-      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-  }
-
-  function contrastRatio(a, b) {
-    const [hi, lo] = [hexLuminance(a), hexLuminance(b)].sort((x, y) => y - x);
-    return (hi + 0.05) / (lo + 0.05);
-  }
-
-  // The strongest hue in RGBA pixels, or null for a photo that is close to grey
-  function dominantHue(data) {
-    const bins = new Array(24).fill(0);
-    let pixels = 0;
-    for (let i = 0; i + 3 < data.length; i += 4) {
-      const r = data[i] / 255;
-      const g = data[i + 1] / 255;
-      const b = data[i + 2] / 255;
-      const max = Math.max(r, g, b);
-      const d = max - Math.min(r, g, b);
-      pixels += 1;
-      if (max < 0.15 || d / max < 0.3) continue;
-      const h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
-      bins[Math.floor(h * 4) % 24] += d;
-    }
-    const top = bins.indexOf(Math.max(...bins));
-    return bins[top] > pixels * 0.02 ? top * 15 + 7.5 : null;
-  }
-
-  // Card colors for a look. A hue from the photo moves the main color but keeps text readable.
-  function lookPalette(layout, hue) {
-    const dark = (h, s, ratio) => {
-      let l = 0.5;
-      while (l > 0.08 && contrastRatio(hslToHex(h, s, l), '#ffffff') < ratio) l -= 0.01;
-      return hslToHex(h, s, l);
-    };
-    if (PHOTO_LAYOUTS.includes(layout)) {
-      return { bg: '#0c0c0f', ink: '#ffffff', sub: '#c9c9d2', accent: '#ffe14a', score: '#ffe14a', label: '#0c0c0f', labelInk: '#ffffff', empty: '#24242b' };
-    }
-    if (layout === 'lookbook') {
-      return { bg: '#ffffff', ink: '#111111', sub: '#444444', accent: hue === null ? '#1f3fd6' : dark(hue, 0.78, 5), empty: '#ececec' };
-    }
-    if (layout === 'photocard') {
-      return hue === null
-        ? { bg: '#bfe0ff', ink: '#23345f', sub: '#23345f', accent: '#ff5c93', empty: '#dfeaf5' }
-        : { bg: hslToHex(hue, 0.8, 0.87), ink: dark(hue, 0.5, 13), sub: dark(hue, 0.5, 13), accent: '#ff5c93', empty: '#eeeeee' };
-    }
-    return hue === null
-      ? { bg: '#1a2ec4', deep: '#0e1c86', ink: '#ffffff', sub: '#ffffff', accent: '#ff2f86', score: '#ffe14a', empty: '#2c42dd' }
-      : { bg: dark(hue, 0.78, 7.5), deep: dark(hue, 0.8, 13), ink: '#ffffff', sub: '#ffffff', accent: hue > 285 || hue < 20 ? '#ffffff' : '#ff2f86', score: '#ffe14a', empty: dark(hue, 0.6, 5) };
-  }
-
-  function longDate(iso) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
-    const month = m && ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][Number(m[2]) - 1];
-    return month ? `${Number(m[3])} ${month} ${m[1]}` : String(iso || '');
-  }
-
-  const TIER_TILE = { w: 248, h: 310 };
-
-  // Shape of a member's photo on the chosen card, so the cropper shows what will be exported
-  // index is the photo's place on the card. Left out, it is the last one.
-  function cardPhotoAspect(settings, count, index) {
-    const { cardLayout: layout, cardAspect } = settings;
-    if (isLookLayout(layout)) {
-      const big = settings.photoSize === 'big';
-      if (layout === 'photocard' && !big) return PHOTOCARD_PHOTO;
-      const { tiles } = solveLook(layout, Math.max(1, count), cardAspect, big);
-      const t = tiles[clamp(index ?? tiles.length - 1, 0, tiles.length - 1)];
-      return layout === 'photocard' ? (t.w - BIG_CARD_BORDER * 2) / (t.h - BIG_CARD_BORDER - BIG_CARD_NAME) : t.w / t.h;
-    }
-    if (settings.cardLayout === 'tierlist') return TIER_TILE.w / TIER_TILE.h;
-    return solveGrid(Math.max(1, count), settings.cardAspect, settings.cardColumns).tileAspect;
-  }
-
-  // These rank by score. The others keep the session's order.
-  const RANKED_LAYOUTS = ['photocard', 'musicshow', 'solo'];
-
-  function lookOrder(settings, members) {
-    return !RANKED_LAYOUTS.includes(settings.cardLayout) ? members.map((member) => ({ member, place: 0 })) : rankMembers(members, settings.showScores);
-  }
-
-  // Puts the listed ids in their new order. Ids that aren't listed keep their place.
-  function reorderIds(order, ids) {
-    const next = ids.filter((id) => order.includes(id));
-    const moving = new Set(next);
-    return order.map((id) => (moving.has(id) ? next.shift() : id));
-  }
-
-  // The shape the cropper should use for one member, counting only members the card shows
-  function memberPhotoAspect(session, settings, memberId) {
-    const visible = session.order
-      .map((id) => (session.members[id] ? { ...session.members[id], id } : null))
-      .filter((m) => m && (settings.includeMissing || m.frameId));
-    const index = lookOrder(settings, visible).findIndex(({ member }) => member.id === memberId);
-    return cardPhotoAspect(settings, visible.length, Math.max(0, index));
-  }
 
   // =========================================================================
-  // 5. Crop Math (Pure — shared by Cropper & Renderer)
-  // =========================================================================
-  function normalizeCrop(crop) {
-    const fx = crop && Number.isFinite(crop.fx) ? clamp(crop.fx, 0, 1) : 0.5;
-    const fy = crop && Number.isFinite(crop.fy) ? clamp(crop.fy, 0, 1) : 0.35;
-    const zoom = crop && Number.isFinite(crop.zoom) ? clamp(crop.zoom, 1, 4) : 1;
-    return { fx, fy, zoom };
-  }
-
-  function sourceRect(imageW, imageH, targetAspect, rawCrop) {
-    const imgW = Math.max(1, Number(imageW) || 1);
-    const imgH = Math.max(1, Number(imageH) || 1);
-    const aspect = Math.max(0.05, Number(targetAspect) || 1);
-    const crop = normalizeCrop(rawCrop);
-
-    const imgAspect = imgW / imgH;
-    let baseW;
-    let baseH;
-    if (imgAspect > aspect) {
-      // Image is wider than target -> fit height, crop width
-      baseH = imgH;
-      baseW = imgH * aspect;
-    } else {
-      // Image is taller than target -> fit width, crop height
-      baseW = imgW;
-      baseH = imgW / aspect;
-    }
-
-    const sw = Math.min(imgW, baseW / crop.zoom);
-    const sh = Math.min(imgH, baseH / crop.zoom);
-
-    const rawSx = crop.fx * imgW - sw / 2;
-    const rawSy = crop.fy * imgH - sh / 2;
-
-    const sx = clamp(rawSx, 0, imgW - sw);
-    const sy = clamp(rawSy, 0, imgH - sh);
-
-    return { sx, sy, sw, sh };
-  }
-
-  // =========================================================================
-  // 6. Rating Math (Pure)
+  // 6. Scores (Pure). Earlier sessions have them, and picture details list them.
   // =========================================================================
   function normalizeScore(score) {
     if (score === null || score === undefined || score === '') return null;
@@ -1510,55 +877,6 @@
     if (s === null) return null;
     for (const t of ['S', 'A', 'B', 'C']) if (s >= tierCuts[t]) return t;
     return 'D';
-  }
-
-  // The usual score for a tier, moved inside the tier if the cutoffs were changed
-  function tierToDefaultScore(tier) {
-    const t = String(tier || '').toUpperCase();
-    const usual = { S: 9.5, A: 8.5, B: 7.5, C: 6.5, D: 5 }[t];
-    if (usual === undefined) return null;
-    const low = t === 'D' ? 1 : tierCuts[t];
-    const above = { A: 'S', B: 'A', C: 'B', D: 'C' }[t];
-    const high = above ? tierCuts[above] - 0.5 : 10;
-    return clamp(usual, low, high);
-  }
-
-  function tierBorderColor(tier) {
-    if (tier === 'S') return '#f59e0b'; // gold
-    if (tier === 'A') return '#8b5cf6'; // violet
-    return '#475569'; // slate
-  }
-
-  function computeSessionRatings(memberList) {
-    const rated = [];
-    for (const m of memberList) {
-      const s = normalizeScore(m.score);
-      if (s !== null) {
-        rated.push({ id: m.id, name: m.name, score: s, favorite: Boolean(m.favorite) });
-      }
-    }
-    if (rated.length === 0) {
-      return { ratedCount: 0, average: null, maxScore: null, mvpIds: [], mvpNames: [] };
-    }
-    const sum = rated.reduce((acc, item) => acc + item.score, 0);
-    const average = sum / rated.length;
-    const maxScore = Math.max(...rated.map((r) => r.score));
-    const top = rated.filter((r) => r.score === maxScore);
-    const mvps = top.some((r) => r.favorite) ? top.filter((r) => r.favorite) : top;
-    return {
-      ratedCount: rated.length,
-      average,
-      maxScore,
-      mvpIds: mvps.map((r) => r.id),
-      mvpNames: mvps.map((r) => r.name),
-    };
-  }
-
-  function formatRatingDisplay(score, mode) {
-    const s = normalizeScore(score);
-    if (s === null) return '—';
-    if (mode === 'tier') return scoreToTier(s) || '—';
-    return Number.isInteger(s) ? `${s}.0` : s.toFixed(1);
   }
 
   // =========================================================================
@@ -1617,12 +935,6 @@
     return `https://www.youtube.com/watch?v=${encodeURIComponent(videoOf(sessionId))}`;
   }
 
-  // Sorts best first. Among equal scores, favorites come first.
-  function compareFits(a, b) {
-    const value = (m) => normalizeScore(m.score) ?? -1;
-    return value(b) - value(a) || Number(Boolean(b.favorite)) - Number(Boolean(a.favorite));
-  }
-
   // Names match whatever their capitals, width or stray spaces
   function nameKey(name) {
     return normalizeText(name || '').trim();
@@ -1635,34 +947,6 @@
     const found = key && (members.find((m) => nameKey(m.name) === key) ||
       members.find((m) => (m.aliases || []).some((a) => nameKey(a) === key)));
     return found ? found.name : String(name || '').trim();
-  }
-
-  // Copies of the sessions with linked names, for screens that follow a member across sessions
-  function linkSessionNames(sessions, rosterList) {
-    const byId = new Map((rosterList || []).map((x) => [x.id, x]));
-    return sessions.map((s) => {
-      const roster = byId.get(s.groupId);
-      const members = Object.fromEntries(Object.entries(s.members || {}).map(([id, m]) => {
-        const name = m && linkedName(m.name, roster);
-        return [id, m && name !== m.name ? { ...m, name, typedName: m.name } : m];
-      }));
-      return { ...s, members };
-    });
-  }
-
-  // Names used in a group's sessions that match nobody in the group
-  function unlinkedNames(sessions, roster) {
-    if (!roster) return [];
-    const known = new Set(roster.members.flatMap((m) => [m.name, ...(m.aliases || [])]).map((n) => nameKey(n)));
-    const found = new Map();
-    for (const s of sessions) {
-      if (s.groupId !== roster.id) continue;
-      for (const m of activeSessionMembers(s)) {
-        const key = nameKey(m.name);
-        if (key && !known.has(key) && !found.has(key)) found.set(key, m.name.trim());
-      }
-    }
-    return [...found.values()].sort((a, b) => a.localeCompare(b));
   }
 
   // Links a spelling to one member. A spelling belongs to one member at a time.
@@ -1685,15 +969,7 @@
       const opts = SETTING_OPTIONS[key];
       if (opts) {
         if (opts.some(([v]) => v === value)) out[key] = value;
-      } else if (key === 'cardAspect') {
-        if (value === '4:5' || value === '1:1') out[key] = value;
-      } else if (key === 'cardLayout') {
-        if (CARD_LAYOUTS.some(([v]) => v === value)) out[key] = value;
-      } else if (key === 'cardAccentFrame') {
-        if (value && normalizeAccentFrame(value) === value) out[key] = value;
-      } else if (key === 'customThemeBg' || key === 'customThemeAccent') {
-        if (value && normalizeHexColor(value, '') === value) out[key] = value;
-      } else if (typeof value === 'boolean') out[key] = value;
+      } else if (IN_APP && isCardValue(key, value)) out[key] = value;
     }
     return out;
   }
@@ -1729,14 +1005,10 @@
     out.hotkeys = {
       ...base.hotkeys,
       ...(raw.hotkeys || {}),
-      toggleDrawer: { ...base.hotkeys.toggleDrawer, ...((raw.hotkeys && raw.hotkeys.toggleDrawer) || {}) },
-      captureStaging: { ...base.hotkeys.captureStaging, ...((raw.hotkeys && raw.hotkeys.captureStaging) || {}) },
-      burst: { ...base.hotkeys.burst, ...((raw.hotkeys && raw.hotkeys.burst) || {}) },
-      stepBack: { ...base.hotkeys.stepBack, ...((raw.hotkeys && raw.hotkeys.stepBack) || {}) },
-      stepForward: { ...base.hotkeys.stepForward, ...((raw.hotkeys && raw.hotkeys.stepForward) || {}) },
-      rate: { ...base.hotkeys.rate, ...((raw.hotkeys && raw.hotkeys.rate) || {}) },
-      slotModifiers: { ...base.hotkeys.slotModifiers, ...((raw.hotkeys && raw.hotkeys.slotModifiers) || {}) },
     };
+    for (const [key, hotkey] of Object.entries(base.hotkeys)) {
+      if (typeof hotkey === 'object') out.hotkeys[key] = { ...hotkey, ...((raw.hotkeys && raw.hotkeys[key]) || {}) };
+    }
     out.autoDeleteSessions = Boolean(out.autoDeleteSessions);
     out.maxSessions = clamp(Number(out.maxSessions) || 10, 1, 100);
     out.maxStaging = clamp(Number(out.maxStaging) || 48, 4, 200);
@@ -1746,12 +1018,6 @@
     out.zipDetails = Boolean(out.zipDetails);
     out.videoMessages = Boolean(out.videoMessages);
     out.poppedOut = Boolean(out.poppedOut);
-    if (Array.isArray(out.tags)) {
-      const names = out.tags.filter((t) => typeof t === 'string').map((t) => t.trim().slice(0, MAX_TAG_LENGTH));
-      out.tags = [...new Set(names.filter(Boolean))].slice(0, MAX_PRESET_TAGS);
-    } else {
-      out.tags = null;
-    }
     delete out.popoutGeo; // Up to v0.4.0: could hold a spot the browser chose, and grew on every open
     const place = out.popoutPlace;
     out.popoutPlace = null;
@@ -1762,23 +1028,19 @@
     for (const [key, opts] of Object.entries(SETTING_OPTIONS)) {
       if (!opts.some(([value]) => value === out[key])) out[key] = base[key];
     }
-    for (const key of ['showAverage', 'showMvp', 'showScores', 'showRankStrip', 'cardWatermark', 'showVideoUrlOnCard', 'startWithRoster']) out[key] = Boolean(out[key]);
-    out.cardFooter = typeof out.cardFooter === 'string' ? out.cardFooter.slice(0, 80) : '';
-    out.cardEraBadge = normalizeEraBadge(out.cardEraBadge);
-    out.cardAccentFrame = normalizeAccentFrame(out.cardAccentFrame);
-    out.cardLayout = CARD_LAYOUTS.some(([v]) => v === out.cardLayout) ? out.cardLayout : 'grid';
-    out.customThemeBg = normalizeHexColor(out.customThemeBg, '#0f0f14');
-    out.customThemeAccent = normalizeHexColor(out.customThemeAccent, '#8b5cf6');
+    out.startWithRoster = Boolean(out.startWithRoster);
     out.tierCuts = out.tierCuts ? normalizeTierCuts(out.tierCuts) : null;
     out.setups = (Array.isArray(out.setups) ? out.setups : [])
       .filter((x) => x && typeof x.name === 'string' && x.name.trim() && x.values && typeof x.values === 'object')
-      .map((x) => ({ name: x.name.trim().slice(0, 40), values: pickSetupValues(x.values) }))
+      .map((x) => ({ name: x.name.trim().slice(0, 40), values: IN_APP ? pickSetupValues(x.values) : { ...x.values } }))
       .slice(0, MAX_SETUPS);
+    // The script leaves the app's settings as they are stored
+    if (IN_APP) cleanCardSettings(out);
     return out;
   }
 
   // Captures taken while "Keep every capture" is on get a `k-` id. Cleanup never removes them,
-  // even after the setting is turned off, so only a delete in the Library does.
+  // even after the setting is turned off. They go only when the person deletes them.
   function isKeptFrameId(id) {
     return String(id).startsWith('k-');
   }
@@ -1967,382 +1229,6 @@
     return { locals, directory };
   }
 
-  function computeHistoryStats(sessions, groupFilter) {
-    const filtered = (Array.isArray(sessions) ? sessions : []).filter(
-      (s) => s && (!groupFilter || s.groupId === groupFilter)
-    );
-    const byMember = new Map();
-    const tagCounts = new Map();
-    let scoreSum = 0;
-    let ratedCount = 0;
-
-    for (const s of filtered) {
-      const members = s.members && typeof s.members === 'object' ? Object.values(s.members) : [];
-      const ratings = computeSessionRatings(members);
-      const mvps = new Set(ratings.mvpNames);
-      for (const m of members) {
-        if (!m || !m.name) continue;
-        if (Array.isArray(m.tags)) {
-          for (const t of m.tags) {
-            if (!t) continue;
-            tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
-          }
-        }
-        if (typeof m.score !== 'number' || !Number.isFinite(m.score)) continue;
-        scoreSum += m.score;
-        ratedCount += 1;
-        const entry = byMember.get(m.name) || { name: m.name, sum: 0, count: 0, mvpCount: 0 };
-        entry.sum += m.score;
-        entry.count += 1;
-        if (mvps.has(m.name)) entry.mvpCount += 1;
-        byMember.set(m.name, entry);
-      }
-    }
-
-    const memberList = [...byMember.values()]
-      .map((e) => ({ name: e.name, avg: e.sum / e.count, count: e.count, mvpCount: e.mvpCount }))
-      .sort((a, b) => b.avg - a.avg || b.mvpCount - a.mvpCount || a.name.localeCompare(b.name));
-
-    const topTags = [...tagCounts.entries()]
-      .map(([tag, count]) => ({ tag, count }))
-      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
-
-    return {
-      sessionCount: filtered.length,
-      ratedCount,
-      overallAvg: ratedCount > 0 ? scoreSum / ratedCount : null,
-      members: memberList,
-      topTags,
-    };
-  }
-
-  function buildTextSummary(sess, groupName, opts) {
-    if (!sess) return '';
-    const s = opts || {};
-    const title = [groupName || '', sess.meta && sess.meta.song || '', outfitLabel(sess)].filter(Boolean).join(' — ') || sess.videoId || 'K-Pop Fit Rater';
-    const sub = [sess.meta && sess.meta.show || '', sess.meta && sess.meta.date || ''].filter(Boolean).join(' · ');
-    const ordered = (sess.order || []).map((id) => sess.members && sess.members[id]).filter(Boolean);
-    const stats = computeSessionRatings(ordered);
-    const lines = [`**${title}**`];
-    if (sub) lines.push(sub);
-    if (stats.average !== null) lines.push(`Average: ${stats.average.toFixed(2)}`);
-    if (stats.mvpNames.length > 0) lines.push(`MVP: ${stats.mvpNames.join(', ')}`);
-    lines.push('');
-    for (const m of ordered) {
-      const score = m.score !== null && typeof m.score === 'number'
-        ? `${m.score.toFixed(1)} (${scoreToTier(m.score)})`
-        : 'Unrated';
-      const tags = Array.isArray(m.tags) && m.tags.length > 0 ? ` [${m.tags.join(', ')}]` : '';
-      const note = m.note ? ` — ${m.note}` : '';
-      lines.push(`- ${m.name}: ${score}${m.favorite ? ' ♥' : ''}${tags}${note}`);
-    }
-    const footer = [s.cardFooter ? s.cardFooter.trim() : '', s.handle ? `@${s.handle.replace(/^@/, '')}` : ''].filter(Boolean).join(' · ');
-    if (footer) {
-      lines.push('');
-      lines.push(footer);
-    }
-    return lines.join('\n');
-  }
-
-  function normalizeEraBadge(val) {
-    return typeof val === 'string' ? val.trim().slice(0, 24) : '';
-  }
-
-  function formatScoreDelta(prevScore, currScore) {
-    if (typeof prevScore !== 'number' || !Number.isFinite(prevScore)) return null;
-    if (typeof currScore !== 'number' || !Number.isFinite(currScore)) return null;
-    const diff = Math.round((currScore - prevScore) * 10) / 10;
-    if (diff > 0) return { text: `+${diff.toFixed(1)}`, cls: 'up' };
-    if (diff < 0) return { text: diff.toFixed(1), cls: 'down' };
-    return { text: '0.0', cls: 'flat' };
-  }
-
-  function csvCell(val) {
-    const str = String(val === null || val === undefined ? '' : val);
-    return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
-  }
-
-  function buildStatsCsv(stats, groupLabel) {
-    const st = stats || { members: [], topTags: [] };
-    const scope = groupLabel || 'All groups';
-    const lines = ['Section,Name,Avg Score,Tier,Rated Fits,MVP Count,Count,Group'];
-    for (const m of st.members || []) {
-      const tier = scoreToTier(m.avg) || '';
-      lines.push([
-        'Member',
-        m.name,
-        typeof m.avg === 'number' ? m.avg.toFixed(2) : '',
-        tier,
-        m.count,
-        m.mvpCount,
-        '',
-        scope,
-      ].map(csvCell).join(','));
-    }
-    for (const t of st.topTags || []) {
-      lines.push([
-        'Tag',
-        t.tag,
-        '',
-        '',
-        '',
-        '',
-        t.count,
-        scope,
-      ].map(csvCell).join(','));
-    }
-    return lines.join('\r\n');
-  }
-
-  function buildRankStripText(members, limit) {
-    const maxItems = typeof limit === 'number' && limit > 0 ? limit : 3;
-    const scored = (Array.isArray(members) ? members : [])
-      .filter((m) => m && m.name && typeof m.score === 'number' && Number.isFinite(m.score))
-      .sort((a, b) => compareFits(a, b) || a.name.localeCompare(b.name));
-    if (scored.length === 0) return '';
-    const ordinals = ['1st', '2nd', '3rd', '4th', '5th'];
-    return scored.slice(0, maxItems).map((m, idx) => {
-      const rank = ordinals[idx] || `#${idx + 1}`;
-      return `${rank} ${m.name} ${m.score.toFixed(1)}`;
-    }).join('  ·  ');
-  }
-
-  function computeTierDistribution(sessions, groupFilter) {
-    const counts = { S: 0, A: 0, B: 0, C: 0, D: 0, total: 0 };
-    const filtered = (Array.isArray(sessions) ? sessions : []).filter(
-      (s) => s && (!groupFilter || s.groupId === groupFilter)
-    );
-    for (const s of filtered) {
-      const members = s.members && typeof s.members === 'object' ? Object.values(s.members) : [];
-      for (const m of members) {
-        if (!m || typeof m.score !== 'number' || !Number.isFinite(m.score)) continue;
-        const tier = scoreToTier(m.score);
-        if (tier && Object.prototype.hasOwnProperty.call(counts, tier)) {
-          counts[tier] += 1;
-          counts.total += 1;
-        }
-      }
-    }
-    return counts;
-  }
-
-  function summarizeComparison(selectedSessions, memberFilter) {
-    const list = Array.isArray(selectedSessions) ? selectedSessions : [];
-    if (list.length < 2) return null;
-    const first = list[0];
-    const last = list[list.length - 1];
-    const firstMap = new Map(
-      Object.values(first.members || {})
-        .filter((m) => m && m.name && typeof m.score === 'number' && Number.isFinite(m.score))
-        .map((m) => [m.name, m.score])
-    );
-    const diffs = [];
-    for (const m of Object.values(last.members || {})) {
-      if (!m || !m.name || (memberFilter && m.name !== memberFilter)) continue;
-      if (typeof m.score !== 'number' || !Number.isFinite(m.score)) continue;
-      if (!firstMap.has(m.name)) continue;
-      const diff = Math.round((m.score - firstMap.get(m.name)) * 10) / 10;
-      diffs.push({ name: m.name, diff, from: firstMap.get(m.name), to: m.score });
-    }
-    if (diffs.length === 0) return null;
-    const avgShift = diffs.reduce((acc, d) => acc + d.diff, 0) / diffs.length;
-    const sorted = [...diffs].sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff) || b.diff - a.diff);
-    return {
-      count: diffs.length,
-      avgShift: Math.round(avgShift * 100) / 100,
-      biggest: sorted[0],
-    };
-  }
-
-  // One row per member and one column per session, so the same member sits side by side.
-  // Rows follow the newest column. A null cell means that member isn't in that session.
-  function alignCompareRows(sessions, memberFilter) {
-    const columns = sessions.map((s) => {
-      const seen = new Map();
-      return (s.order || [])
-        .map((id) => s.members && s.members[id])
-        .filter((m) => m && (!memberFilter || m.name === memberFilter))
-        .map((m) => {
-          const name = String(m.name || '').trim().toLowerCase();
-          const nth = (seen.get(name) || 0) + 1;
-          seen.set(name, nth);
-          return { key: `${name}#${nth}`, member: m };
-        });
-    });
-    const lookups = columns.map((col) => new Map(col.map((x) => [x.key, x.member])));
-    const shared = columns.some((col, i) => col.some((x) => lookups.some((l, j) => j !== i && l.has(x.key))));
-    if (!shared) {
-      // Different groups have nobody in common, so go by position
-      const rows = Math.max(0, ...columns.map((col) => col.length));
-      return Array.from({ length: rows }, (_, r) => columns.map((col) => (col[r] ? col[r].member : null)));
-    }
-    const keys = [...new Set([...columns].reverse().flatMap((col) => col.map((x) => x.key)))];
-    return keys.map((key) => lookups.map((l) => l.get(key) || null));
-  }
-
-  // Score change from the column to the left. Rows matched by position can hold different members.
-  function compareCellDelta(row, col) {
-    const prev = col > 0 ? row[col - 1] : null;
-    const m = row[col];
-    const nameOf = (x) => String(x.name || '').trim().toLowerCase();
-    return prev && m && nameOf(prev) === nameOf(m) ? formatScoreDelta(prev.score, m.score) : null;
-  }
-
-  function normalizeAccentFrame(val) {
-    return val === 'thin' || val === 'double' || val === 'glow' ? val : 'none';
-  }
-
-  function getMemberBestFits(sessions, memberName, groupFilter, limit) {
-    if (!memberName) return [];
-    const maxItems = typeof limit === 'number' && limit > 0 ? limit : 3;
-    const filtered = (Array.isArray(sessions) ? sessions : []).filter(
-      (s) => s && (!groupFilter || s.groupId === groupFilter)
-    );
-    const fits = [];
-    for (const s of filtered) {
-      const members = s.members && typeof s.members === 'object' ? Object.values(s.members) : [];
-      for (const m of members) {
-        if (!m || m.name !== memberName) continue;
-        if (typeof m.score !== 'number' || !Number.isFinite(m.score)) continue;
-        fits.push({
-          videoId: s.videoId || '',
-          groupId: s.groupId || '',
-          song: (s.meta && s.meta.song) || '',
-          show: (s.meta && s.meta.show) || '',
-          date: (s.meta && s.meta.date) || '',
-          updatedAt: s.updatedAt || 0,
-          score: m.score,
-          tier: scoreToTier(m.score),
-          tags: Array.isArray(m.tags) ? m.tags : [],
-          note: m.note || '',
-          favorite: Boolean(m.favorite),
-          frameId: m.frameId || '',
-        });
-      }
-    }
-    return fits
-      .sort((a, b) => compareFits(a, b) || (b.date || '').localeCompare(a.date || '') || b.updatedAt - a.updatedAt)
-      .slice(0, maxItems);
-  }
-
-  function findLastSameGroupSession(sessions, activeSession) {
-    if (!activeSession || !activeSession.groupId) return null;
-    const list = (Array.isArray(sessions) ? sessions : [])
-      .filter((s) => s && videoOf(s.videoId) !== videoOf(activeSession.videoId) && s.groupId === activeSession.groupId)
-      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    return list[0] || null;
-  }
-
-  function computeEraStats(sessions, groupFilter) {
-    const filtered = (Array.isArray(sessions) ? sessions : []).filter(
-      (s) => s && (!groupFilter || s.groupId === groupFilter) && s.meta && typeof s.meta.era === 'string' && s.meta.era.trim()
-    );
-    const byEra = new Map();
-    for (const s of filtered) {
-      const label = s.meta.era.trim();
-      const key = label.toLowerCase();
-      let entry = byEra.get(key);
-      if (!entry) {
-        entry = { era: label, sessionCount: 0, scoreSum: 0, ratedCount: 0, byMember: new Map() };
-        byEra.set(key, entry);
-      }
-      entry.sessionCount += 1;
-      const members = s.members && typeof s.members === 'object' ? Object.values(s.members) : [];
-      for (const m of members) {
-        if (!m || typeof m.score !== 'number' || !Number.isFinite(m.score)) continue;
-        entry.scoreSum += m.score;
-        entry.ratedCount += 1;
-        if (m.name) {
-          const ms = entry.byMember.get(m.name) || { sum: 0, count: 0 };
-          ms.sum += m.score;
-          ms.count += 1;
-          entry.byMember.set(m.name, ms);
-        }
-      }
-    }
-    return [...byEra.values()]
-      .map((e) => {
-        const top = [...e.byMember.entries()]
-          .map(([name, ms]) => ({ name, avg: ms.sum / ms.count }))
-          .sort((a, b) => b.avg - a.avg || a.name.localeCompare(b.name))[0] || null;
-        return {
-          era: e.era,
-          sessionCount: e.sessionCount,
-          ratedCount: e.ratedCount,
-          avg: e.ratedCount > 0 ? e.scoreSum / e.ratedCount : null,
-          topMember: top ? `${top.name} (${top.avg.toFixed(1)})` : '',
-        };
-      })
-      .sort((a, b) => (b.avg === null ? -1 : b.avg) - (a.avg === null ? -1 : a.avg) || b.ratedCount - a.ratedCount || a.era.localeCompare(b.era));
-  }
-
-  function groupMembersByTier(members) {
-    const buckets = { S: [], A: [], B: [], C: [], D: [], unrated: [] };
-    for (const m of Array.isArray(members) ? members : []) {
-      if (!m) continue;
-      if (typeof m.score !== 'number' || !Number.isFinite(m.score)) {
-        buckets.unrated.push(m);
-        continue;
-      }
-      const tier = scoreToTier(m.score);
-      if (tier && Object.prototype.hasOwnProperty.call(buckets, tier)) {
-        buckets[tier].push(m);
-      } else {
-        buckets.unrated.push(m);
-      }
-    }
-    // Ties and unrated members keep the order they came in
-    for (const key of ['S', 'A', 'B', 'C', 'D']) buckets[key].sort(compareFits);
-    return buckets;
-  }
-
-  function normalizeHexColor(val, fallback) {
-    if (typeof val !== 'string') return fallback;
-    const t = val.trim();
-    if (/^#[0-9a-fA-F]{6}$/.test(t)) return t.toLowerCase();
-    if (/^#[0-9a-fA-F]{3}$/.test(t)) {
-      return `#${t[1]}${t[1]}${t[2]}${t[2]}${t[3]}${t[3]}`.toLowerCase();
-    }
-    return fallback;
-  }
-
-  function shiftHexLightness(hex, delta) {
-    const clean = normalizeHexColor(hex, '#0f0f14').slice(1);
-    const r = clamp(parseInt(clean.slice(0, 2), 16) + delta, 0, 255);
-    const g = clamp(parseInt(clean.slice(2, 4), 16) + delta, 0, 255);
-    const b = clamp(parseInt(clean.slice(4, 6), 16) + delta, 0, 255);
-    return `#${[r, g, b].map((c) => Math.round(c).toString(16).padStart(2, '0')).join('')}`;
-  }
-
-  function resolveCardTheme(settings) {
-    const s = settings || {};
-    if (s.cardTheme !== 'custom') {
-      return CARD_THEMES[s.cardTheme] || CARD_THEMES.violet;
-    }
-    const bgHex = normalizeHexColor(s.customThemeBg, '#0f0f14');
-    const accent = normalizeHexColor(s.customThemeAccent, '#8b5cf6');
-    const r = parseInt(bgHex.slice(1, 3), 16);
-    const g = parseInt(bgHex.slice(3, 5), 16);
-    const b = parseInt(bgHex.slice(5, 7), 16);
-    const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-    const isLight = lum > 0.55;
-    const midBg = shiftHexLightness(bgHex, isLight ? -12 : 14);
-    const endBg = shiftHexLightness(bgHex, isLight ? -24 : -6);
-    const ar = parseInt(accent.slice(1, 3), 16);
-    const ag = parseInt(accent.slice(3, 5), 16);
-    const ab = parseInt(accent.slice(5, 7), 16);
-    return {
-      bg: [bgHex, midBg, endBg],
-      text: isLight ? '#18181b' : '#f8fafc',
-      sub: isLight ? '#52525b' : '#b4b4c4',
-      accent,
-      pill: `rgba(${ar},${ag},${ab},${isLight ? '0.16' : '0.24'})`,
-      mvp: isLight ? '#b45309' : '#fbbf24',
-      line: isLight ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.10)',
-      empty: shiftHexLightness(bgHex, isLight ? -26 : 18),
-      isLight,
-    };
-  }
   // =========================================================================
   // Packages: what this script hands to the Fit Rater app (Pure)
   // =========================================================================
@@ -2354,17 +1240,6 @@
   const LOCAL_SETTINGS = [
     'schemaVersion', 'poppedOut', 'popoutPlace', 'keepAllCaptures', 'autoDeleteSessions', 'maxSessions', 'autoDownload', 'autoSend',
   ];
-
-  // The same text for equal values, whatever order their keys were added in
-  function stableText(value) {
-    return JSON.stringify(value, (_, v) =>
-      v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v
-    );
-  }
-
-  function sameValue(a, b) {
-    return stableText(a) === stableText(b);
-  }
 
   // Every picture a session refers to
   function sessionFrameIds(s) {
@@ -2404,137 +1279,7 @@
     return plans.filter((p) => p.sessions.length > 0 || p.frameIds.length > 0);
   }
 
-  function checkManifest(raw) {
-    if (!raw || raw.format !== PACKAGE_FORMAT || !Array.isArray(raw.sessions) || !Array.isArray(raw.photos)) {
-      throw new Error('This is not a Fit Rater package.');
-    }
-    if (raw.version > PACKAGE_VERSION) throw new Error('This package comes from a newer version. Reload the app to update it.');
-    return raw;
-  }
-
-  // Reads the uncompressed ZIPs that buildZipHeaders() describes. Returns a Map of name to bytes.
-  function readZip(bytes) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    let end = bytes.length - 22;
-    while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
-    if (end < 0) throw new Error('This ZIP file is damaged or incomplete.');
-    const dec = new TextDecoder();
-    const files = new Map();
-    let at = view.getUint32(end + 16, true);
-    for (let n = view.getUint16(end + 10, true); n > 0; n--) {
-      if (at + 46 > bytes.length || view.getUint32(at, true) !== 0x02014b50) throw new Error('This ZIP file is damaged or incomplete.');
-      const nameLength = view.getUint16(at + 28, true);
-      const name = dec.decode(bytes.subarray(at + 46, at + 46 + nameLength));
-      if (view.getUint16(at + 10, true) !== 0) throw new Error('This ZIP was compressed again by another program. Use the original file.');
-      const local = view.getUint32(at + 42, true);
-      const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
-      const data = bytes.subarray(start, start + view.getUint32(at + 20, true));
-      if (crc32(data) !== view.getUint32(at + 16, true)) throw new Error(`"${name}" in this ZIP is damaged.`);
-      files.set(name, data);
-      at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
-    }
-    return files;
-  }
-
-  // What the script last sent for a session. Comparing with it shows what was changed in the app.
-  function receivedCopy(s, photoIds) {
-    const { groupId, status, pinned, meta, order, members } = s;
-    return JSON.parse(JSON.stringify({ groupId, status, pinned, meta, order, members, photoIds }));
-  }
-
-  const photoPart = ({ frameId = '', originalFrameId = '', crop = null }) => ({ frameId, originalFrameId, crop });
-  const PHOTO_KEYS = ['frameId', 'originalFrameId', 'crop'];
-
-  // Brings a sent session into the app's copy. Anything changed in the app stays as it is, the rest
-  // follows the script, and no picture is ever dropped: one that loses its place goes to staging.
-  function mergeSession(current, incoming) {
-    const theirs = migrateSession(JSON.parse(JSON.stringify(incoming)));
-    const sentIds = sessionFrameIds(theirs);
-    const sentBefore = theirs.received;
-    delete theirs.received;
-    if (!current) return { ...theirs, received: sentBefore || receivedCopy(theirs, sentIds) };
-
-    const out = JSON.parse(JSON.stringify(current));
-    const base = out.received || { meta: {}, order: [], members: {}, photoIds: [] };
-    const pick = (mine, was, sent) => (sameValue(mine, was) ? sent : mine);
-
-    for (const key of ['groupId', 'status', 'pinned']) out[key] = pick(out[key], base[key], theirs[key]);
-    for (const key of Object.keys(theirs.meta)) {
-      // A field that is newer than the app's copy counts as empty there
-      if (key !== 'manualFields') out.meta[key] = pick(out.meta[key] || '', base.meta[key] || '', theirs.meta[key]);
-    }
-    out.meta.manualFields = [...new Set([...(out.meta.manualFields || []), ...theirs.meta.manualFields])];
-
-    const replaced = [];
-    for (const [id, sent] of Object.entries(theirs.members)) {
-      const mine = out.members[id];
-      const was = base.members[id];
-      if (!mine) {
-        if (!was) out.members[id] = sent; // Otherwise it was removed in the app
-        continue;
-      }
-      for (const key of Object.keys(sent)) {
-        if (!PHOTO_KEYS.includes(key)) mine[key] = pick(mine[key], was && was[key], sent[key]);
-      }
-      if (was && sameValue(photoPart(mine), photoPart(was)) && !sameValue(photoPart(mine), photoPart(sent))) {
-        replaced.push(mine.frameId, mine.originalFrameId);
-        for (const key of PHOTO_KEYS) {
-          if (sent[key] === undefined) delete mine[key];
-          else mine[key] = sent[key];
-        }
-      }
-    }
-    for (const id of Object.keys(base.members)) {
-      const mine = out.members[id];
-      const used = mine && (mine.frameId || mine.note || typeof mine.score === 'number' || (mine.tags || []).length > 0);
-      if (mine && !theirs.members[id] && !used && sameValue(mine, base.members[id])) delete out.members[id];
-    }
-
-    const order = sameValue(out.order, base.order) ? theirs.order : out.order;
-    out.order = [...new Set([...order, ...out.order, ...theirs.order])].filter((id) => out.members[id]);
-
-    const placed = new Set(Object.values(out.members).flatMap((m) => [m.frameId, m.originalFrameId]));
-    const known = new Set([...base.photoIds, ...sessionFrameIds(out)]);
-    const times = new Map([...out.staging, ...theirs.staging].map((x) => [x.frameId, x.time]));
-    const arrivals = [...sentIds.filter((id) => !known.has(id)), ...replaced.filter(Boolean)];
-    const staged = out.staging.filter((x) => !placed.has(x.frameId));
-    const stagedIds = new Set(staged.map((x) => x.frameId));
-    const added = [...new Set(arrivals)].filter((id) => !placed.has(id) && !stagedIds.has(id));
-    out.staging = [...added.map((frameId) => ({ frameId, time: times.get(frameId) || 0 })), ...staged];
-
-    out.startedByUser = out.startedByUser || theirs.startedByUser;
-    out.received = receivedCopy(theirs, [...new Set([...base.photoIds, ...sentIds])]);
-    return out;
-  }
-
-  // The script owns groups and member names. Spellings linked in the app are kept.
-  function mergeRosters(mine, sent) {
-    const out = JSON.parse(JSON.stringify(mine));
-    const union = (a, b) => [...new Set([...(a || []), ...(b || [])])];
-    for (const group of JSON.parse(JSON.stringify(sent || []))) {
-      if (!group || !group.id || !Array.isArray(group.members)) continue;
-      const own = out.find((g) => g.id === group.id);
-      if (!own) {
-        out.push(group);
-        continue;
-      }
-      own.name = group.name;
-      own.aliases = union(own.aliases, group.aliases);
-      for (const m of group.members) {
-        const match = own.members.find((x) => x.id === m.id) || own.members.find((x) => nameKey(x.name) === nameKey(m.name));
-        if (!match) {
-          own.members.push(m);
-          continue;
-        }
-        const renamed = nameKey(match.name) !== nameKey(m.name);
-        const aliases = union(union(match.aliases, m.aliases), renamed ? [match.name] : []).filter((a) => nameKey(a) !== nameKey(m.name));
-        match.name = m.name;
-        if (aliases.length > 0) match.aliases = aliases;
-      }
-    }
-    return out;
-  }
-
+  /* __KFR_APP_CORE__ The app's build puts app/core.js here. */
   /* __KFR_CORE_END__ */
 
   // If loaded in a pure test runner (no document/window), export core and stop.
@@ -2650,26 +1395,6 @@
 
   function clearChildren(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
-  }
-
-  function blobToBase64(blob) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
-      reader.readAsDataURL(blob);
-    });
-  }
-
-  function dataUrlToBlobSync(dataUrl) {
-    const parts = String(dataUrl || '').split(',');
-    if (parts.length !== 2) throw new Error('Invalid data URL');
-    const mimeMatch = parts[0].match(/:(.*?);/);
-    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-    const bin = atob(parts[1]);
-    const arr = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    return new Blob([arr], { type: mime });
   }
 
   function downloadBlob(blob, filename) {
@@ -3030,7 +1755,9 @@
 
     async pruneAndCleanOrphans(maxSessions, activeVideoId, protectedFrameIds) {
       const sessions = await this.listSessions();
-      const toDelete = selectSessionsToPrune(sessions, maxSessions, activeVideoId);
+      // Never one that the app doesn't have yet, unless nobody used it
+      const mayGo = new Set(sessions.filter((s) => isUntouchedSession(s) || isSent(s)).map((s) => s.videoId));
+      const toDelete = selectSessionsToPrune(sessions, maxSessions, activeVideoId).filter((id) => mayGo.has(id));
       for (const vid of toDelete) {
         await this.deleteSession(vid);
       }
@@ -3047,90 +1774,6 @@
       // Sessions nobody used are cleared without a mention
       const used = sessions.filter((s) => toDelete.includes(s.videoId) && !isUntouchedSession(s)).length;
       return { prunedSessions: used, prunedFrames: orphans.length, orphanIds: orphans };
-    },
-
-    async exportBackup(rosters, settings) {
-      const sessions = await this.listSessions();
-      const frameIds = await this.listAllFrameIds();
-      const frames = [];
-      for (const id of frameIds) {
-        const f = await this.getFrame(id);
-        const t = await this.getThumb(id);
-        if (!f || !(f.blob instanceof Blob)) continue;
-        const dataUrl = await blobToBase64(f.blob);
-        const thumbUrl = t && t.blob instanceof Blob ? await blobToBase64(t.blob) : '';
-        frames.push({
-          id: f.id,
-          schemaVersion: f.schemaVersion || SCHEMA_VERSION,
-          videoId: f.videoId,
-          time: f.time,
-          width: f.width,
-          height: f.height,
-          createdAt: f.createdAt,
-          info: f.info || null,
-          dataUrl,
-          thumbUrl,
-        });
-      }
-      return {
-        format: 'kpop-fit-rater-backup',
-        schemaVersion: SCHEMA_VERSION,
-        exportedAt: new Date().toISOString(),
-        settings,
-        rosters,
-        sessions,
-        frames,
-      };
-    },
-
-    async importBackup(backup) {
-      if (!backup || backup.format !== 'kpop-fit-rater-backup') {
-        throw new Error('Invalid backup file format.');
-      }
-
-      // Decode frames and migrate sessions first so corrupt backups never overwrite existing data
-      const preparedFrames = [];
-      if (Array.isArray(backup.frames)) {
-        for (const f of backup.frames) {
-          if (!f || !f.id || !f.dataUrl) continue;
-          const blob = dataUrlToBlobSync(f.dataUrl);
-          const thumbBlob = f.thumbUrl ? dataUrlToBlobSync(f.thumbUrl) : null;
-          preparedFrames.push({
-            record: {
-              id: f.id,
-              schemaVersion: SCHEMA_VERSION,
-              videoId: f.videoId || '',
-              time: f.time || 0,
-              width: f.width || 0,
-              height: f.height || 0,
-              createdAt: f.createdAt || Date.now(),
-              info: f.info && typeof f.info === 'object' ? f.info : null,
-              blob,
-            },
-            thumbBlob,
-          });
-        }
-      }
-
-      const preparedSessions = [];
-      if (Array.isArray(backup.sessions)) {
-        for (const s of backup.sessions) {
-          const migrated = migrateSession(s);
-          if (!migrated || !migrated.videoId) continue;
-          preparedSessions.push(migrated);
-        }
-      }
-
-      if (backup.settings) RosterStore.saveSettings(backup.settings);
-      if (Array.isArray(backup.rosters)) RosterStore.saveRosters(backup.rosters);
-
-      for (const item of preparedFrames) {
-        await this.putFrameAndThumb(item.record, item.thumbBlob);
-      }
-      for (const s of preparedSessions) {
-        await this.saveSessionWithRevision(s, s.revision, true);
-      }
-      return { sessionCount: preparedSessions.length, frameCount: preparedFrames.length };
     },
   };
 
@@ -3307,34 +1950,8 @@
   }
 
   // =========================================================================
-  // 13. Card Renderer (Shared between Preview & Export)
+  // 13. Pictures and lettering
   // =========================================================================
-  function roundRectPath(ctx, x, y, w, h, r) {
-    const rad = Math.min(r, w / 2, h / 2);
-    ctx.beginPath();
-    ctx.moveTo(x + rad, y);
-    ctx.arcTo(x + w, y, x + w, y + h, rad);
-    ctx.arcTo(x + w, y + h, x, y + h, rad);
-    ctx.arcTo(x, y + h, x, y, rad);
-    ctx.arcTo(x, y, x + w, y, rad);
-    ctx.closePath();
-  }
-
-  function truncateText(ctx, text, maxWidth) {
-    if (maxWidth <= 0) return '';
-    const s = String(text || '');
-    if (ctx.measureText(s).width <= maxWidth) return s;
-    const chars = Array.from(s); // Preserve surrogate pairs / emoji
-    const ellipsis = '…';
-    let lo = 0;
-    let hi = chars.length;
-    while (lo < hi) {
-      const mid = Math.ceil((lo + hi) / 2);
-      if (ctx.measureText(chars.slice(0, mid).join('') + ellipsis).width <= maxWidth) lo = mid;
-      else hi = mid - 1;
-    }
-    return chars.slice(0, lo).join('') + ellipsis;
-  }
 
   function loadImageFromBlob(blob) {
     return new Promise((resolve, reject) => {
@@ -3350,318 +1967,6 @@
       };
       img.src = url;
     });
-  }
-
-  async function renderCard(session, settings, rosterName) {
-    if (document.fonts && document.fonts.ready) {
-      await document.fonts.ready;
-    }
-
-    const orderedMembers = session.order
-      .map((id) => {
-        const m = session.members[id];
-        return m ? { id, ...m } : null;
-      })
-      .filter(Boolean);
-
-    const visibleMembers = settings.includeMissing
-      ? orderedMembers
-      : orderedMembers.filter((m) => Boolean(m.frameId));
-
-    setTierCuts(settings.tierCuts);
-    const theme = resolveCardTheme(settings);
-    const layout = solveGrid(visibleMembers.length, settings.cardAspect, settings.cardColumns);
-    const { preset, tiles, tileAspect } = layout;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = preset.width;
-    canvas.height = preset.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Card Canvas 2D context unavailable.');
-
-    // Background gradient
-    const bgGrad = ctx.createLinearGradient(0, 0, preset.width, preset.height);
-    theme.bg.forEach((color, i) => bgGrad.addColorStop(i / 2, color));
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, preset.width, preset.height);
-
-    // Optional card accent frame
-    const accentFrame = normalizeAccentFrame(settings.cardAccentFrame);
-    if (accentFrame === 'glow') {
-      const glow = ctx.createRadialGradient(
-        preset.width * 0.5, preset.height * 0.1, 40,
-        preset.width * 0.5, preset.height * 0.5, preset.height * 0.72
-      );
-      glow.addColorStop(0, theme.isLight ? 'rgba(255, 255, 255, 0.25)' : 'rgba(255, 255, 255, 0.08)');
-      glow.addColorStop(1, theme.isLight ? 'rgba(0, 0, 0, 0.06)' : 'rgba(0, 0, 0, 0.28)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, preset.width, preset.height);
-      ctx.save();
-      roundRectPath(ctx, 14, 14, preset.width - 28, preset.height - 28, 22);
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = theme.accent;
-      ctx.globalAlpha = 0.65;
-      ctx.stroke();
-      ctx.restore();
-    } else if (accentFrame === 'thin') {
-      ctx.save();
-      roundRectPath(ctx, 14, 14, preset.width - 28, preset.height - 28, 20);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = theme.line;
-      ctx.stroke();
-      ctx.restore();
-    } else if (accentFrame === 'double') {
-      ctx.save();
-      roundRectPath(ctx, 12, 12, preset.width - 24, preset.height - 24, 22);
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = theme.accent;
-      ctx.globalAlpha = 0.55;
-      ctx.stroke();
-      roundRectPath(ctx, 20, 20, preset.width - 40, preset.height - 40, 16);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = theme.line;
-      ctx.globalAlpha = 0.9;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    const stats = computeSessionRatings(orderedMembers);
-    const avgText = stats.average !== null ? `AVG ${stats.average.toFixed(1)}` : 'UNRATED';
-
-    // Header
-    const padX = preset.margin + 4;
-    const groupTitle = rosterName || session.groupId || 'K-Pop Fit Rater';
-    const songTitle = (session.meta && session.meta.song) || '';
-    const isSquare = settings.cardAspect === '1:1';
-
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = theme.text;
-    ctx.font = `800 ${isSquare ? 40 : 48}px ${FONT_STACK}`;
-    const showAverage = settings.showAverage && settings.showScores;
-    const avgMeasure = showAverage ? 190 : 0;
-    const headerMain = songTitle ? `${groupTitle} · ${songTitle}` : groupTitle;
-    ctx.fillText(truncateText(ctx, headerMain, preset.width - padX * 2 - avgMeasure), padX, preset.margin + 14);
-
-    // Subheader (show + date + optional era badge)
-    const subParts = [];
-    if (session.meta && session.meta.show) subParts.push(session.meta.show);
-    if (session.meta && session.meta.date) subParts.push(session.meta.date);
-    const subText = subParts.join(' · ') || 'Outfit Ratings';
-    const subY = preset.margin + (isSquare ? 68 : 82);
-    const eraBadge = normalizeEraBadge(settings.cardEraBadge);
-    let eraW = 0;
-    const subFontSize = isSquare ? 22 : 26;
-    ctx.font = `500 ${subFontSize}px ${FONT_STACK}`;
-    if (eraBadge) {
-      const badgeFontSize = isSquare ? 15 : 17;
-      ctx.save();
-      ctx.font = `700 ${badgeFontSize}px ${FONT_STACK}`;
-      eraW = Math.min(220, Math.ceil(ctx.measureText(eraBadge).width) + 24);
-      ctx.restore();
-    }
-    const maxSubW = preset.width - padX * 2 - avgMeasure - (eraW > 0 ? eraW + 14 : 0);
-    const truncatedSub = truncateText(ctx, subText, maxSubW);
-    ctx.fillStyle = theme.sub;
-    ctx.font = `500 ${subFontSize}px ${FONT_STACK}`;
-    ctx.fillText(truncatedSub, padX, subY);
-    if (eraBadge && eraW > 0) {
-      const bx = padX + ctx.measureText(truncatedSub).width + 12;
-      const bh = isSquare ? 26 : 30;
-      const by = subY - 1;
-      roundRectPath(ctx, bx, by, eraW, bh, 999);
-      ctx.fillStyle = theme.pill;
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = theme.accent;
-      ctx.stroke();
-      ctx.fillStyle = theme.text;
-      ctx.font = `700 ${isSquare ? 15 : 17}px ${FONT_STACK}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(truncateText(ctx, eraBadge, eraW - 18), bx + eraW / 2, by + bh / 2 + 1);
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-    }
-
-    // Average pill
-    if (showAverage) {
-      const pillW = 166;
-      const pillH = isSquare ? 44 : 52;
-      const pillX = preset.width - padX - pillW;
-      const pillY = preset.margin + (isSquare ? 24 : 36);
-      roundRectPath(ctx, pillX, pillY, pillW, pillH, 999);
-      ctx.fillStyle = theme.pill;
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = theme.accent;
-      ctx.stroke();
-
-      ctx.fillStyle = theme.text;
-      ctx.font = `700 ${isSquare ? 20 : 24}px ${FONT_STACK}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(avgText, pillX + pillW / 2, pillY + pillH / 2 + 1);
-      ctx.textAlign = 'left';
-    }
-
-    // Load images for tiles
-    const imageMap = new Map();
-    await Promise.all(
-      visibleMembers.map(async (m) => {
-        if (!m.frameId) return;
-        try {
-          const rec = await SessionStore.getFrame(m.frameId);
-          if (rec && rec.blob instanceof Blob) {
-            const img = await loadImageFromBlob(rec.blob);
-            imageMap.set(m.id, img);
-          }
-        } catch (_) {
-          // Leave missing -> placeholder
-        }
-      })
-    );
-
-    // Draw member tiles
-    for (let i = 0; i < tiles.length; i++) {
-      const tile = tiles[i];
-      const member = visibleMembers[i];
-      const tier = scoreToTier(member.score);
-      // Tier colors would give the scores away when they are hidden
-      const borderColor = !settings.showScores || !tier ? tierBorderColor(null) : tier === 'A' ? theme.accent : tierBorderColor(tier);
-      const img = imageMap.get(member.id);
-
-      ctx.save();
-      roundRectPath(ctx, tile.x, tile.y, tile.w, tile.h, 20);
-      ctx.clip();
-
-      if (img) {
-        const sr = sourceRect(img.naturalWidth || img.width, img.naturalHeight || img.height, tileAspect, member.crop);
-        ctx.drawImage(img, sr.sx, sr.sy, sr.sw, sr.sh, tile.x, tile.y, tile.w, tile.h);
-      } else {
-        ctx.fillStyle = theme.empty;
-        ctx.fillRect(tile.x, tile.y, tile.w, tile.h);
-        ctx.fillStyle = '#52525b';
-        ctx.font = `600 20px ${FONT_STACK}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('No Photo', tile.x + tile.w / 2, tile.y + tile.h / 2 - 12);
-        ctx.textAlign = 'left';
-      }
-
-      // Dark bottom gradient overlay
-      const gradH = Math.min(150, tile.h * 0.45);
-      const grad = ctx.createLinearGradient(0, tile.y + tile.h - gradH, 0, tile.y + tile.h);
-      grad.addColorStop(0, 'rgba(0,0,0,0)');
-      grad.addColorStop(0.55, 'rgba(0,0,0,0.62)');
-      grad.addColorStop(1, 'rgba(0,0,0,0.9)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(tile.x, tile.y + tile.h - gradH, tile.w, gradH);
-
-      // Rating badge (top-right inside tile)
-      if (settings.showScores) {
-        const badgeText = formatRatingDisplay(member.score, settings.ratingMode);
-        const badgeSize = clamp(Math.round(tile.w * 0.16), 36, 56);
-        const bx = tile.x + tile.w - badgeSize - 12;
-        const by = tile.y + 12;
-        roundRectPath(ctx, bx, by, badgeSize, Math.round(badgeSize * 0.72), 12);
-        ctx.fillStyle = tier === 'S' ? 'rgba(245, 158, 11, 0.94)' : tier === 'A' ? theme.accent : 'rgba(30, 41, 59, 0.88)';
-        ctx.fill();
-        ctx.fillStyle = tier === 'S' ? '#18181b' : '#f8fafc';
-        ctx.font = `800 ${Math.round(badgeSize * 0.4)}px ${FONT_STACK}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(badgeText, bx + badgeSize / 2, by + (badgeSize * 0.72) / 2 + 1);
-        ctx.textAlign = 'left';
-      }
-
-      // Name + optional note
-      const innerPad = 14;
-      const nameSize = clamp(Math.round(tile.w * 0.095), 18, 30);
-      const noteText = settings.showNotesOnCard
-        ? [member.note, Array.isArray(member.tags) ? member.tags.join(' · ') : ''].filter(Boolean).join(' · ')
-        : '';
-      ctx.textBaseline = 'bottom';
-      if (noteText) {
-        ctx.fillStyle = '#d4d4d8';
-        ctx.font = `500 ${clamp(Math.round(nameSize * 0.56), 12, 16)}px ${FONT_STACK}`;
-        ctx.fillText(truncateText(ctx, noteText, tile.w - innerPad * 2), tile.x + innerPad, tile.y + tile.h - 12);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `700 ${nameSize}px ${FONT_STACK}`;
-        ctx.fillText(truncateText(ctx, member.name, tile.w - innerPad * 2), tile.x + innerPad, tile.y + tile.h - 16 - clamp(Math.round(nameSize * 0.62), 14, 19));
-      } else {
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `700 ${nameSize}px ${FONT_STACK}`;
-        ctx.fillText(truncateText(ctx, member.name, tile.w - innerPad * 2), tile.x + innerPad, tile.y + tile.h - 14);
-      }
-
-      ctx.restore();
-
-      // Tile border
-      roundRectPath(ctx, tile.x + 1.5, tile.y + 1.5, tile.w - 3, tile.h - 3, 20);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = borderColor;
-      ctx.stroke();
-    }
-
-    // Footer
-    const fy = preset.height - preset.footerH;
-    ctx.strokeStyle = theme.line;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(padX, fy);
-    ctx.lineTo(preset.width - padX, fy);
-    ctx.stroke();
-
-    const rankStrip = settings.showRankStrip && settings.showScores
-      ? buildRankStripText(orderedMembers, 3)
-      : '';
-    if (rankStrip) {
-      ctx.fillStyle = theme.accent;
-      ctx.font = `700 15px ${FONT_STACK}`;
-      ctx.textBaseline = 'top';
-      ctx.textAlign = 'center';
-      ctx.fillText(truncateText(ctx, rankStrip, preset.width - padX * 2), preset.width / 2, fy + 8);
-      ctx.textAlign = 'left';
-    }
-
-    const fCenterY = rankStrip ? fy + preset.footerH * 0.64 : fy + preset.footerH / 2 + 2;
-    ctx.textBaseline = 'middle';
-    const leftLabel = [
-      settings.cardFooter ? settings.cardFooter.trim() : '',
-      settings.handle ? `@${settings.handle.replace(/^@/, '')}` : '',
-      settings.showVideoUrlOnCard && session.videoId ? `https://youtu.be/${videoOf(session.videoId)}` : '',
-      (session.meta && session.meta.videoTitle) || '',
-    ].filter(Boolean).join(' · ');
-    const mvpLabel = stats.mvpNames.length > 0 ? `MVP: ${stats.mvpNames.join(', ')}` : 'MVP: —';
-    const showMvp = settings.showMvp && settings.showScores;
-    const mvpMaxW = showMvp ? 380 : 0;
-
-    ctx.fillStyle = theme.sub;
-    ctx.font = `500 18px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, leftLabel, preset.width - padX * 2 - mvpMaxW - 20), padX, fCenterY);
-
-    if (showMvp) {
-      ctx.fillStyle = theme.mvp;
-      ctx.font = `700 18px ${FONT_STACK}`;
-      ctx.textAlign = 'right';
-      ctx.fillText(truncateText(ctx, mvpLabel, mvpMaxW), preset.width - padX, fCenterY);
-      ctx.textAlign = 'left';
-    }
-
-    // Optional subtle @handle watermark above footer divider
-    if (settings.cardWatermark && settings.handle) {
-      const wmText = `@${settings.handle.replace(/^@/, '')}`;
-      ctx.save();
-      ctx.globalAlpha = 0.34;
-      ctx.fillStyle = theme.text;
-      ctx.font = `700 16px ${FONT_STACK}`;
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText(truncateText(ctx, wmText, 260), preset.width - padX, fy - 10);
-      ctx.restore();
-    }
-
-    return canvas;
   }
 
   // Lettering for the looks, embedded so nothing loads from the network. Latin only: Korean text
@@ -3696,1175 +2001,6 @@
     return lookFontsByDoc.get(doc);
   }
 
-  // Writes one line, shrinking it to fit before cutting it. Returns the size used.
-  function fitText(ctx, text, x, y, maxW, size, font, minSize) {
-    let px = size;
-    ctx.font = font(px);
-    const w = ctx.measureText(text).width;
-    if (w > maxW) {
-      px = Math.max(minSize || size * 0.45, Math.floor((size * maxW) / w));
-      ctx.font = font(px);
-    }
-    ctx.fillText(truncateText(ctx, text, maxW), x, y);
-    return px;
-  }
-
-  function wrapText(ctx, text, maxW, maxLines) {
-    const lines = [];
-    let line = '';
-    for (const word of String(text).split(/\s+/).filter(Boolean)) {
-      const next = line ? `${line} ${word}` : word;
-      if (line && ctx.measureText(next).width > maxW) {
-        lines.push(line);
-        line = word;
-      } else line = next;
-    }
-    if (line) lines.push(line);
-    if (lines.length > maxLines) lines.splice(maxLines - 1, lines.length, lines.slice(maxLines - 1).join(' '));
-    return lines.map((l) => truncateText(ctx, l, maxW));
-  }
-
-  // scale 2 draws the same card with twice the pixels each way. soloId picks the member for 'solo'.
-  async function renderLookCard(session, settings, rosterName, { scale = 1, soloId = '' } = {}) {
-    await loadLookFonts(window);
-    setTierCuts(settings.tierCuts);
-    const layoutKey = settings.cardLayout;
-    const all = session.order.map((id) => (session.members[id] ? { id, ...session.members[id] } : null)).filter(Boolean);
-    const members = settings.includeMissing ? all : all.filter((m) => m.frameId);
-    const big = settings.photoSize === 'big';
-    let ranked = lookOrder(settings, members);
-    if (layoutKey === 'solo') ranked = [ranked.find(({ member }) => member.id === soloId) || ranked[0]].filter(Boolean);
-    const layout = solveLook(layoutKey, ranked.length, settings.cardAspect, big);
-    const canvas = document.createElement('canvas');
-    canvas.width = layout.width * scale;
-    canvas.height = layout.height * scale;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Card Canvas 2D context unavailable.');
-    ctx.scale(scale, scale);
-    ctx.imageSmoothingQuality = 'high';
-
-    const images = new Map();
-    await Promise.all(ranked.map(async ({ member }) => {
-      if (!member.frameId) return;
-      try {
-        const rec = await SessionStore.getFrame(member.frameId);
-        if (rec && rec.blob instanceof Blob) images.set(member.id, await loadImageFromBlob(rec.blob));
-      } catch (_) {
-        // Leave missing -> placeholder
-      }
-    }));
-
-    const stats = computeSessionRatings(all);
-    let hue = null;
-    if (settings.lookColors === 'photo') {
-      const best = rankMembers(members, true).find(({ member }) => images.has(member.id));
-      if (best) {
-        const tiny = document.createElement('canvas');
-        tiny.width = 40;
-        tiny.height = 40;
-        const tctx = tiny.getContext('2d', { willReadFrequently: true });
-        if (tctx) {
-          const im = images.get(best.member.id);
-          const iw = im.naturalWidth || im.width;
-          const ih = im.naturalHeight || im.height;
-          if (iw > 0 && ih > 0) {
-            const sr = sourceRect(iw, ih, 1, best.member.crop);
-            tctx.drawImage(im, sr.sx, sr.sy, sr.sw, sr.sh, 0, 0, 40, 40);
-            hue = dominantHue(tctx.getImageData(0, 0, 40, 40).data);
-          }
-        }
-      }
-    }
-    const pal = lookPalette(layoutKey, hue);
-    ctx.fillStyle = pal.bg;
-    ctx.fillRect(0, 0, layout.width, layout.height);
-    ctx.textBaseline = 'alphabetic';
-
-    const meta = session.meta || {};
-    const group = rosterName || session.groupId || '';
-    const title = meta.song || group || 'Outfit ratings';
-    const handle = settings.handle ? `@${settings.handle.replace(/^@/, '')}` : '';
-    const card = {
-      ctx, layout, ranked, pal, images, stats, settings, title,
-      group: meta.song ? group : '',
-      show: meta.show || '',
-      date: longDate(meta.date),
-      era: normalizeEraBadge(settings.cardEraBadge),
-      credit: [settings.cardFooter ? settings.cardFooter.trim() : '', handle, settings.showVideoUrlOnCard && session.videoId ? `youtu.be/${videoOf(session.videoId)}` : ''].filter(Boolean).join(' · '),
-      average: settings.showAverage && settings.showScores && stats.average !== null ? `Average ${stats.average.toFixed(1)}` : '',
-      mvp: settings.showMvp && settings.showScores && stats.mvpNames.length ? `MVP ${stats.mvpNames.join(', ')}` : '',
-      scoreOf: (m) => (settings.showScores && normalizeScore(m.score) !== null ? formatRatingDisplay(m.score, settings.ratingMode) : ''),
-      noteOf: (m) => (settings.showNotesOnCard ? m.note || (Array.isArray(m.tags) ? m.tags.join(', ') : '') : ''),
-      // The whole picture, never cropped
-      frame: (m, box) => {
-        const im = images.get(m.id);
-        if (!im) {
-          card.photo(m, box);
-          return;
-        }
-        const iw = im.naturalWidth || im.width;
-        const ih = im.naturalHeight || im.height;
-        if (!(iw > 0 && ih > 0) || !(box.w > 0 && box.h > 0)) return;
-        const k = Math.min(box.w / iw, box.h / ih);
-        ctx.drawImage(im, box.x + (box.w - iw * k) / 2, box.y + (box.h - ih * k) / 2, iw * k, ih * k);
-      },
-      photo: (m, box) => {
-        const im = images.get(m.id);
-        if (im) {
-          const sr = sourceRect(im.naturalWidth || im.width, im.naturalHeight || im.height, box.w / box.h, m.crop);
-          ctx.drawImage(im, sr.sx, sr.sy, sr.sw, sr.sh, box.x, box.y, box.w, box.h);
-          return;
-        }
-        ctx.fillStyle = pal.empty;
-        ctx.fillRect(box.x, box.y, box.w, box.h);
-        if (box.w < 70) return;
-        ctx.fillStyle = pal.ink;
-        ctx.textAlign = 'center';
-        fitText(ctx, 'No photo', box.x + box.w / 2, box.y + box.h / 2, box.w - 16, 24, (px) => `600 ${px}px ${FONT_STACK}`, 10);
-        ctx.textAlign = 'left';
-      },
-    };
-    const draw = {
-      lookbook: big ? drawLookbookBig : drawLookbook,
-      photocard: big ? drawPhotocardsBig : drawPhotocards,
-      musicshow: big ? drawMusicShowBig : drawMusicShow,
-      wall: drawPhotoWall,
-      solo: drawSolo,
-      frames: drawFullFrames,
-    }[layoutKey];
-    draw(card);
-    return canvas;
-  }
-
-  function drawLookbook(card) {
-    const { ctx, layout, ranked, pal, stats } = card;
-    const display = (px) => `400 ${px}px "KFR Bodoni", ${FONT_STACK}`;
-    const text = (weight) => (px) => `${weight} ${px}px ${FONT_STACK}`;
-    const { width, height, top } = layout;
-
-    // Details on the right, title across the rest
-    const details = [card.group, card.show, card.date, card.era].filter(Boolean);
-    let detailW = 0;
-    details.forEach((line, i) => {
-      ctx.font = text(i === 0 ? 700 : 500)(24);
-      detailW = Math.max(detailW, Math.min(300, ctx.measureText(line).width));
-    });
-    ctx.fillStyle = pal.ink;
-    ctx.textAlign = 'right';
-    details.forEach((line, i) => {
-      ctx.font = text(i === 0 ? 700 : 500)(24);
-      ctx.fillText(truncateText(ctx, line, 300), width - 36, 62 + i * 33);
-    });
-    ctx.textAlign = 'left';
-    ctx.letterSpacing = '-4px';
-    fitText(ctx, card.title, 32, top - 66, width - 32 - 36 - detailW - 40, (top - 80) * 1.3, display, 60);
-    ctx.letterSpacing = '0px';
-
-    ranked.forEach(({ member }, i) => {
-      const t = layout.tiles[i];
-      card.photo(member, t);
-      const pad = t.x === 0 ? Math.min(36, layout.numeral * 0.28) : 16;
-      const x = t.x + pad;
-      const w = t.w - pad - 10;
-      const score = card.scoreOf(member);
-      let y = t.y + t.h + layout.numeral * 0.86;
-      if (score) {
-        ctx.fillStyle = stats.mvpIds.includes(member.id) ? pal.accent : pal.ink;
-        ctx.letterSpacing = `${-layout.numeral * 0.03}px`;
-        fitText(ctx, score, x, y, w, layout.numeral, display);
-        ctx.letterSpacing = '0px';
-      } else y = t.y + t.h + 6;
-      y += layout.name * 1.35;
-      ctx.fillStyle = pal.ink;
-      fitText(ctx, member.name, x, y, w, layout.name, text(700), 13);
-      const note = card.noteOf(member);
-      if (!note) return;
-      const small = clamp(layout.name * 0.72, 14, 19);
-      ctx.fillStyle = pal.sub;
-      ctx.font = text(400)(small);
-      wrapText(ctx, note, w, layout.rows > 2 ? 1 : 2).forEach((line, n) => ctx.fillText(line, x, y + small * (1.4 + n * 1.2)));
-    });
-
-    ctx.fillStyle = pal.ink;
-    ctx.font = text(600)(20);
-    const right = [card.average, card.mvp].filter(Boolean).join('   ');
-    const rightText = truncateText(ctx, right, width * 0.55);
-    ctx.textAlign = 'right';
-    ctx.fillText(rightText, width - 36, height - 26);
-    ctx.textAlign = 'left';
-    ctx.font = text(500)(20);
-    ctx.fillStyle = pal.sub;
-    ctx.fillText(truncateText(ctx, card.credit, width - 100 - ctx.measureText(rightText).width), 36, height - 26);
-  }
-
-  // Holographic for S, silver for A, white for the rest
-  function foilFill(ctx, tier, w, h) {
-    if (tier === 'S' && typeof ctx.createConicGradient === 'function') {
-      const g = ctx.createConicGradient(2.1, w * 0.5, h * 0.45);
-      ['#ffd1ec', '#fff6c9', '#c4f5e6', '#bcdcff', '#e3caff', '#ffd1ec', '#fff6c9', '#c4f5e6', '#bcdcff', '#ffd1ec'].forEach((c, i) => g.addColorStop(i / 9, c));
-      return g;
-    }
-    if (tier !== 'S' && tier !== 'A') return '#ffffff';
-    const g = ctx.createLinearGradient(0, 0, w, h);
-    const stops = tier === 'S'
-      ? ['#ffd1ec', '#fff6c9', '#c4f5e6', '#bcdcff', '#e3caff']
-      : ['#f7f9fc', '#c3ccd8', '#ffffff', '#b9c3d1', '#eef2f7'];
-    stops.forEach((c, i) => g.addColorStop(i / 4, c));
-    return g;
-  }
-
-  // A heart with the score in it, by the top right corner of a card
-  function drawHeart(ctx, score, right, top, z, color, font) {
-    ctx.save();
-    ctx.translate(right - z * 0.84, top - z * 0.14);
-    ctx.rotate(0.157);
-    ctx.scale(z / 100, z / 100);
-    ctx.beginPath();
-    ctx.moveTo(50, 90);
-    ctx.bezierCurveTo(16, 66, 5, 50, 5, 32);
-    ctx.bezierCurveTo(5, 17, 16, 8, 28, 8);
-    ctx.bezierCurveTo(38, 8, 46, 13, 50, 22);
-    ctx.bezierCurveTo(54, 13, 62, 8, 72, 8);
-    ctx.bezierCurveTo(84, 8, 95, 17, 95, 32);
-    ctx.bezierCurveTo(95, 50, 84, 66, 50, 90);
-    ctx.closePath();
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = 7;
-    ctx.strokeStyle = '#ffffff';
-    ctx.stroke();
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = font(score.length > 3 ? 29 : 35);
-    ctx.fillText(score, 50, 55);
-    ctx.restore();
-  }
-
-  function drawPhotocards(card) {
-    const { ctx, layout, ranked, pal, settings } = card;
-    const round = (px) => `400 ${px}px "KFR Jua", ${FONT_STACK}`;
-    const pen = (px) => `400 ${px}px "KFR Pen", ${FONT_STACK}`;
-    const { width, height, tiles } = layout;
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-    for (let y = 27; y < height; y += 54) {
-      for (let x = 27; x < width; x += 54) {
-        ctx.beginPath();
-        ctx.arc(x, y, 5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    const titleW = tiles.length > 1 && tiles.length <= 4 ? tiles[1].x - 58 - 30 : width - 116;
-    const line = layout.top - (height > 1200 ? 120 : 98);
-    ctx.fillStyle = pal.ink;
-    fitText(ctx, card.title, 56, line, titleW, height > 1200 ? 104 : 84, round, 44);
-    fitText(ctx, [card.group, card.show, card.date, card.era].filter(Boolean).join(', '), 58, line + 52, titleW, 31, round, 18);
-
-    const angles = [-2, 2.2, -1.8, 1.5, -1.2];
-    ranked.forEach(({ member }, i) => {
-      const t = tiles[i];
-      const { w, h } = t;
-      const b = w * 0.04;
-      const nameH = w * 0.206;
-      const small = tiles.length > 4;
-      ctx.save();
-      ctx.translate(t.x + w / 2, t.y + h / 2);
-      ctx.rotate((angles[i % angles.length] * (small ? 0.6 : 1) * Math.PI) / 180);
-      ctx.translate(-w / 2, -h / 2);
-      ctx.save();
-      ctx.shadowColor = 'rgba(48, 66, 120, 0.3)';
-      ctx.shadowBlur = w * 0.08;
-      ctx.shadowOffsetY = w * 0.035;
-      roundRectPath(ctx, 0, 0, w, h, b * 1.6);
-      ctx.fillStyle = foilFill(ctx, settings.showScores ? scoreToTier(member.score) : null, w, h);
-      ctx.fill();
-      ctx.restore();
-      ctx.save();
-      const box = { x: b, y: b, w: w - b * 2, h: h - b - nameH };
-      roundRectPath(ctx, box.x, box.y, box.w, box.h, b);
-      ctx.clip();
-      card.photo(member, box);
-      ctx.restore();
-      ctx.fillStyle = '#23345f';
-      ctx.textAlign = 'center';
-      fitText(ctx, member.name, w / 2, h - nameH * 0.3, w - b * 4, nameH * 0.95, pen, 12);
-
-      const score = card.scoreOf(member);
-      if (score) {
-        drawHeart(ctx, score, w, 0, clamp(w * (i === 0 ? 0.29 : 0.35), 52, 170), pal.accent, round);
-      }
-      ctx.restore();
-    });
-
-    // Average, the top member's note, and the credit line
-    let x = 58;
-    const base = height - 74;
-    if (card.average) {
-      ctx.font = round(34);
-      const w = ctx.measureText(card.average).width + 48;
-      roundRectPath(ctx, x, base - 42, w, 62, 18);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-      ctx.fillStyle = '#23345f';
-      ctx.fillText(card.average, x + 24, base);
-      x += w + 24;
-    }
-    const lead = [card.mvp, ranked.length ? card.noteOf(ranked[0].member) : ''].filter(Boolean);
-    const limit = tiles.length > 1 && tiles.length <= 4 ? tiles[tiles.length - 1].x - 24 : width - 58;
-    ctx.fillStyle = pal.ink;
-    lead.forEach((l, i) => fitText(ctx, l, x, base - (lead.length > 1 ? 18 : 0) + i * 36, limit - x, 38, pen, 26));
-    ctx.fillStyle = pal.sub;
-    fitText(ctx, card.credit, 58, height - 20, limit - 58, 19, round, 13);
-  }
-
-  function drawMusicShow(card) {
-    const { ctx, layout, ranked, pal, settings } = card;
-    const { width, height, hero, slant, footer, rowH, rows, tiles } = layout;
-    const strong = (px) => `italic 900 ${px}px "KFR Barlow", ${FONT_STACK}`;
-    const plain = (px) => `700 ${px}px "KFR Barlow", ${FONT_STACK}`;
-    const poly = (points, fill) => {
-      ctx.beginPath();
-      points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.closePath();
-      ctx.fillStyle = fill;
-      ctx.fill();
-    };
-    if (ranked.length) card.photo(ranked[0].member, tiles[0]);
-    const k = hero / 830;
-    poly([[0, 0], [560, 0], [330 - 20 * k, hero], [0, hero]], pal.bg);
-    poly([[0, hero], [width, hero - slant], [width, height], [0, height]], pal.bg);
-    poly([[0, hero - 14], [width, hero - slant - 14], [width, hero - slant + 4], [0, hero + 4]], pal.accent);
-
-    ctx.fillStyle = pal.ink;
-    fitText(ctx, [card.show, card.era].filter(Boolean).join(', '), 52, 76, 420, 36, plain, 22);
-    fitText(ctx, card.date, 52, 116, 410, 36, plain, 22);
-    let y = 226;
-    if (card.group) {
-      fitText(ctx, card.group, 48, y, 420, 112 * clamp(k, 0.8, 1), strong, 46);
-      y += 104 * clamp(k, 0.8, 1);
-    }
-    fitText(ctx, card.title, 48, y, 400, 112 * clamp(k, 0.8, 1), strong, 46);
-
-    const top = ranked[0];
-    if (top) {
-      const base = hero - 92;
-      const place = top.place ? '1st' : ''; // Ties show in the ranking below
-      let x = 52;
-      if (place) {
-        ctx.font = strong(42);
-        const w = ctx.measureText(place).width + 36;
-        poly([[x + 8, base - 42], [x + w + 8, base - 42], [x + w, base + 14], [x, base + 14]], pal.accent);
-        ctx.fillStyle = '#1b0010';
-        ctx.fillText(place, x + 20, base);
-        x += w + 20;
-      }
-      ctx.fillStyle = pal.ink;
-      fitText(ctx, top.member.name, x, base, 335 - x, 72, strong, 30);
-      const score = card.scoreOf(top.member);
-      if (score) {
-        ctx.fillStyle = pal.score;
-        const room = base - 66 - y;
-        ctx.letterSpacing = '-6px';
-        fitText(ctx, score, 44, base - 70, 372, Math.min(320, room * 1.16), strong, 60);
-        ctx.letterSpacing = '0px';
-      }
-    }
-
-    ranked.slice(1).forEach(({ member, place }, i) => {
-      const r = rows[i];
-      const t = tiles[i + 1];
-      const score = card.scoreOf(member);
-      ctx.fillStyle = pal.ink;
-      ctx.textAlign = 'right';
-      if (settings.showScores) fitText(ctx, place ? String(place) : '–', r.x + rowH * 0.52, r.y + rowH * 0.7, rowH * 0.55, rowH * 0.56, strong, 12);
-      ctx.textAlign = 'left';
-      ctx.save();
-      ctx.beginPath();
-      const lean = rowH * 0.16;
-      ctx.moveTo(t.x + lean, t.y);
-      ctx.lineTo(t.x + t.w, t.y);
-      ctx.lineTo(t.x + t.w - lean, t.y + t.h);
-      ctx.lineTo(t.x, t.y + t.h);
-      ctx.closePath();
-      ctx.clip();
-      card.photo(member, t);
-      ctx.restore();
-      const tx = t.x + t.w + 16;
-      const right = r.x + r.w;
-      const big = clamp(rowH * 0.5, 22, 60);
-      let scoreW = 0;
-      if (score) {
-        ctx.font = strong(big);
-        scoreW = ctx.measureText(score).width + 14;
-        ctx.textAlign = 'right';
-        ctx.fillStyle = pal.ink;
-        ctx.fillText(score, right, r.y + rowH * 0.56);
-        ctx.textAlign = 'left';
-      }
-      ctx.fillStyle = pal.ink;
-      fitText(ctx, member.name, tx, r.y + rowH * 0.56, right - tx - scoreW, big * 0.78, plain, 14);
-      if (score) {
-        const bh = clamp(rowH * 0.15, 6, 18);
-        const by = r.y + rowH * 0.7;
-        const full = right - tx;
-        ctx.fillStyle = pal.deep;
-        ctx.fillRect(tx, by, full, bh);
-        ctx.fillStyle = place <= 2 ? pal.accent : pal.ink;
-        ctx.fillRect(tx, by, full * (normalizeScore(member.score) / 10), bh);
-      } else {
-        const note = card.noteOf(member);
-        if (note) fitText(ctx, note, tx, r.y + rowH * 0.86, right - tx, clamp(rowH * 0.2, 12, 22), plain, 11);
-      }
-    });
-
-    ctx.fillStyle = pal.ink;
-    ctx.font = plain(27);
-    const left = truncateText(ctx, [card.average, card.credit].filter(Boolean).join('   '), width * 0.55);
-    ctx.fillText(left, 52, height - 26);
-    const used = ctx.measureText(left).width;
-    const note = top ? card.noteOf(top.member) : '';
-    ctx.textAlign = 'right';
-    ctx.fillText(truncateText(ctx, note, width - 104 - used - 40), width - 52, height - 26);
-    ctx.textAlign = 'left';
-  }
-
-  const boldFont = (px) => `italic 900 ${px}px "KFR Barlow", ${FONT_STACK}`;
-  const plainFont = (px) => `700 ${px}px "KFR Barlow", ${FONT_STACK}`;
-
-  // A small label in the bottom left corner of a photo
-  function drawPhotoLabel(card, member, t, size) {
-    const { ctx, pal } = card;
-    const score = card.scoreOf(member);
-    const pad = size * 0.4;
-    ctx.font = boldFont(size * 1.25);
-    const scoreW = score ? ctx.measureText(score).width + pad * 0.8 : 0;
-    ctx.font = plainFont(size);
-    const nameW = Math.max(0, Math.min(ctx.measureText(member.name).width, t.w - scoreW - pad * 2));
-    const h = size * 1.55;
-    ctx.fillStyle = pal.label;
-    ctx.fillRect(t.x, t.y + t.h - h, scoreW + nameW + pad * 2, h);
-    const base = t.y + t.h - h * 0.27;
-    if (score) {
-      ctx.font = boldFont(size * 1.25);
-      ctx.fillStyle = pal.score;
-      ctx.fillText(score, t.x + pad, base);
-    }
-    ctx.fillStyle = pal.labelInk;
-    fitText(ctx, member.name, t.x + pad + scoreW, base, nameW + 1, size, plainFont, 11);
-  }
-
-  function drawPhotoWall(card) {
-    const { ctx, layout, ranked, pal } = card;
-    ranked.forEach(({ member }, i) => {
-      const t = layout.tiles[i];
-      card.photo(member, t);
-      drawPhotoLabel(card, member, t, clamp(t.w * 0.085, 20, 40));
-    });
-    // A slim title strip, so no text lands on a face
-    ctx.fillStyle = pal.ink;
-    ctx.font = plainFont(22);
-    ctx.textAlign = 'right';
-    const right = truncateText(ctx, [[card.show, card.date].filter(Boolean).join(', '), card.credit].filter(Boolean).join('   '), 520);
-    const rightW = ctx.measureText(right).width;
-    ctx.fillText(right, layout.width - 16, 34);
-    ctx.textAlign = 'left';
-    fitText(ctx, [card.group, card.title === card.group ? '' : card.title].filter(Boolean).join(' '), 16, 36, layout.width - 60 - rightW, 34, boldFont, 20);
-  }
-
-  function drawSolo(card) {
-    const { ctx, layout, ranked, pal } = card;
-    const { width, height } = layout;
-    if (!ranked.length) return;
-    const { member } = ranked[0];
-    card.photo(member, layout.tiles[0]);
-    const shade = ctx.createLinearGradient(0, height - 330, 0, height);
-    shade.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    shade.addColorStop(1, 'rgba(0, 0, 0, 0.72)');
-    ctx.fillStyle = shade;
-    ctx.fillRect(0, height - 330, width, 330);
-    ctx.fillStyle = '#ffffff';
-    const meta = [card.group, card.title === card.group ? '' : card.title, card.show, card.date, card.credit].filter(Boolean).join('  ·  ');
-    fitText(ctx, meta, 40, height - 36, width - 80, 26, plainFont, 16);
-    const note = card.noteOf(member);
-    if (note) fitText(ctx, note, 40, height - 74, width - 80, 30, plainFont, 18);
-    const base = height - (note ? 122 : 88);
-    const score = card.scoreOf(member);
-    let scoreW = 0;
-    if (score) {
-      ctx.font = boldFont(150);
-      scoreW = ctx.measureText(score).width + 30;
-      ctx.textAlign = 'right';
-      ctx.fillStyle = pal.score;
-      ctx.fillText(score, width - 40, base);
-      ctx.textAlign = 'left';
-    }
-    ctx.fillStyle = '#ffffff';
-    fitText(ctx, member.name, 38, base, width - 78 - scoreW, 104, boldFont, 40);
-  }
-
-  function drawFullFrames(card) {
-    const { ctx, layout, ranked, pal } = card;
-    const { width } = layout;
-    const right = [[card.show, card.date].filter(Boolean).join(', '), [card.average, card.credit].filter(Boolean).join('   ')].filter(Boolean);
-    ctx.fillStyle = pal.ink;
-    ctx.font = plainFont(24);
-    let rightW = 0;
-    ctx.textAlign = 'right';
-    right.forEach((line, i) => {
-      const text = truncateText(ctx, line, 420);
-      rightW = Math.max(rightW, ctx.measureText(text).width);
-      ctx.fillText(text, width - 26, 48 + i * 32);
-    });
-    ctx.textAlign = 'left';
-    fitText(ctx, [card.group, card.title === card.group ? '' : card.title].filter(Boolean).join(' '), 24, 78, width - 80 - rightW, 72, boldFont, 32);
-    ranked.forEach(({ member }, i) => {
-      const t = layout.tiles[i];
-      card.frame(member, t);
-      const size = t.w > 700 ? 40 : 26;
-      drawPhotoLabel(card, member, t, size);
-      const note = card.noteOf(member);
-      if (!note) return;
-      ctx.font = plainFont(size * 0.62);
-      const text = truncateText(ctx, note, t.w * 0.45);
-      const w = ctx.measureText(text).width + 20;
-      ctx.fillStyle = pal.label;
-      ctx.fillRect(t.x + t.w - w, t.y + t.h - size, w, size);
-      ctx.fillStyle = pal.labelInk;
-      ctx.fillText(text, t.x + t.w - w + 10, t.y + t.h - size * 0.3);
-    });
-  }
-
-  function drawLookbookBig(card) {
-    const { ctx, layout, ranked, pal, stats } = card;
-    const { width, top, caption } = layout;
-    const display = (px) => `400 ${px}px "KFR Bodoni", ${FONT_STACK}`;
-    const text = (weight) => (px) => `${weight} ${px}px ${FONT_STACK}`;
-    const lines = [[card.title === card.group ? '' : card.group, card.show, card.date].filter(Boolean).join(', '), [card.average, card.mvp, card.credit].filter(Boolean).join('   ')].filter(Boolean);
-    ctx.fillStyle = pal.ink;
-    ctx.textAlign = 'right';
-    let rightW = 0;
-    lines.forEach((line, i) => {
-      ctx.font = text(i ? 400 : 700)(20);
-      const t = truncateText(ctx, line, 470);
-      rightW = Math.max(rightW, ctx.measureText(t).width);
-      ctx.fillText(t, width - 24, 50 + i * 30);
-    });
-    ctx.textAlign = 'left';
-    fitText(ctx, card.title, 20, top - 28, width - 70 - rightW, 94, display, 44);
-    ranked.forEach(({ member }, i) => {
-      const t = layout.tiles[i];
-      card.photo(member, t);
-      const score = card.scoreOf(member);
-      const x = t.x + 14;
-      const base = t.y + t.h + caption - 15;
-      let used = 0;
-      if (score) {
-        ctx.fillStyle = stats.mvpIds.includes(member.id) ? pal.accent : pal.ink;
-        const px = fitText(ctx, score, x, base, t.w * 0.45, 48, display, 24);
-        ctx.font = display(px);
-        used = ctx.measureText(score).width + 12;
-      }
-      ctx.fillStyle = pal.ink;
-      fitText(ctx, member.name, x + used, base, t.w - used - 22, 24, text(700), 12);
-    });
-  }
-
-  function drawPhotocardsBig(card) {
-    const { ctx, layout, ranked, pal, settings } = card;
-    const { width, tiles } = layout;
-    const round = (px) => `400 ${px}px "KFR Jua", ${FONT_STACK}`;
-    const pen = (px) => `400 ${px}px "KFR Pen", ${FONT_STACK}`;
-    const b = BIG_CARD_BORDER;
-    ctx.font = round(24);
-    ctx.fillStyle = pal.ink;
-    ctx.textAlign = 'right';
-    const side = truncateText(ctx, [card.title === card.group ? '' : card.group, card.show, card.date].filter(Boolean).join(', '), 480);
-    const low = truncateText(ctx, [card.average, card.mvp, card.credit].filter(Boolean).join('   '), 480);
-    const sideW = Math.max(ctx.measureText(side).width, ctx.measureText(low).width);
-    ctx.fillText(side, width - 26, low ? 42 : 58);
-    ctx.fillText(low, width - 26, 74);
-    ctx.textAlign = 'left';
-    fitText(ctx, card.title, 26, 70, width - 80 - sideW, 64, round, 32);
-    ranked.forEach(({ member }, i) => {
-      const t = tiles[i];
-      ctx.save();
-      ctx.translate(t.x, t.y);
-      roundRectPath(ctx, 0, 0, t.w, t.h, 18);
-      ctx.fillStyle = foilFill(ctx, settings.showScores ? scoreToTier(member.score) : null, t.w, t.h);
-      ctx.fill();
-      ctx.save();
-      const box = { x: b, y: b, w: t.w - b * 2, h: t.h - b - BIG_CARD_NAME };
-      roundRectPath(ctx, box.x, box.y, box.w, box.h, 11);
-      ctx.clip();
-      card.photo(member, box);
-      ctx.restore();
-      ctx.fillStyle = '#23345f';
-      ctx.textAlign = 'center';
-      fitText(ctx, member.name, t.w / 2, t.h - 13, t.w - 30, 44, pen, 16);
-      const score = card.scoreOf(member);
-      if (score) drawHeart(ctx, score, t.w - 4, 6, clamp(t.w * 0.24, 62, 120), pal.accent, round);
-      ctx.restore();
-    });
-    ctx.textAlign = 'left';
-  }
-
-  function drawMusicShowBig(card) {
-    const { ctx, layout, ranked, pal } = card;
-    const { width, height, top, caption, heroCaption, tiles } = layout;
-    ctx.fillStyle = pal.ink;
-    ctx.font = plainFont(26);
-    ctx.textAlign = 'right';
-    const lines = [[card.show, card.date].filter(Boolean).join(', '), [card.average, card.credit].filter(Boolean).join('   ')].filter(Boolean);
-    let rightW = 0;
-    lines.forEach((line, i) => {
-      const t = truncateText(ctx, line, 420);
-      rightW = Math.max(rightW, ctx.measureText(t).width);
-      ctx.fillText(t, width - 28, 48 + i * 34);
-    });
-    ctx.textAlign = 'left';
-    fitText(ctx, [card.group, card.title === card.group ? '' : card.title].filter(Boolean).join(' '), 26, 80, width - 90 - rightW, 78, boldFont, 34);
-    ranked.forEach(({ member, place }, i) => {
-      const t = tiles[i];
-      card.photo(member, t);
-      const score = card.scoreOf(member);
-      if (i === 0) {
-        const y = height - heroCaption;
-        ctx.fillStyle = pal.accent;
-        ctx.fillRect(t.x, y, t.w, 10);
-        const base = height - 30;
-        let scoreW = 0;
-        if (score) {
-          ctx.font = boldFont(122);
-          scoreW = ctx.measureText(score).width + 26;
-          ctx.textAlign = 'right';
-          ctx.fillStyle = pal.score;
-          ctx.fillText(score, t.x + t.w - 18, base + 8);
-          ctx.textAlign = 'left';
-        }
-        ctx.fillStyle = pal.ink;
-        fitText(ctx, member.name, 26, base, t.w - scoreW - 50, 86, boldFont, 32);
-        return;
-      }
-      const base = t.y + t.h + caption - 12;
-      const size = clamp(t.w * 0.14, 17, 34);
-      let x = t.x + 8;
-      if (place) {
-        ctx.fillStyle = pal.score;
-        ctx.font = boldFont(size);
-        ctx.fillText(String(place), x, base);
-        x += ctx.measureText(String(place)).width + 9;
-      }
-      let scoreW = 0;
-      ctx.fillStyle = pal.ink;
-      if (score) {
-        ctx.font = boldFont(size);
-        scoreW = ctx.measureText(score).width + 10;
-        ctx.textAlign = 'right';
-        ctx.fillText(score, t.x + t.w - 8, base);
-        ctx.textAlign = 'left';
-      }
-      fitText(ctx, member.name, x, base, t.x + t.w - 8 - scoreW - x, size * 0.9, plainFont, 11);
-    });
-  }
-
-  async function renderCompareCard(selectedSessions, groupNames, memberFilter, settings) {
-    if (document.fonts && document.fonts.ready) {
-      await document.fonts.ready;
-    }
-    const list = (Array.isArray(selectedSessions) ? selectedSessions : []).slice(0, 3);
-    if (list.length < 2) throw new Error('Select at least 2 sessions to export a comparison card.');
-
-    setTierCuts(settings.tierCuts);
-    const theme = resolveCardTheme(settings);
-    const cols = list.length;
-    const width = 1200;
-    const margin = 36;
-    const gap = 20;
-    const headerH = 104;
-    const footerH = 56;
-    const colHdrH = 68;
-    const rowH = 112;
-    const rowGap = 12;
-
-    const rows = alignCompareRows(list, memberFilter);
-    const maxRows = Math.max(1, rows.length);
-    const height = headerH + colHdrH + maxRows * (rowH + rowGap) + footerH + margin;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Comparison Canvas 2D context unavailable.');
-
-    const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-    theme.bg.forEach((color, i) => bgGrad.addColorStop(i / 2, color));
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, width, height);
-
-    // Header
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = theme.text;
-    ctx.font = `800 34px ${FONT_STACK}`;
-    const heading = memberFilter ? `${memberFilter} · Fit Comparison` : 'Outfit Comparison';
-    ctx.fillText(truncateText(ctx, heading, width - margin * 2), margin, 28);
-
-    const cmpSummary = summarizeComparison(list, memberFilter);
-    let subLine = `${cols} stages compared`;
-    if (cmpSummary) {
-      const jd = cmpSummary.biggest.diff;
-      const jt = jd > 0 ? `+${jd.toFixed(1)}` : jd.toFixed(1);
-      const at = cmpSummary.avgShift > 0 ? `+${cmpSummary.avgShift.toFixed(2)}` : cmpSummary.avgShift.toFixed(2);
-      subLine += `  ·  Biggest shift: ${cmpSummary.biggest.name} ${jt}  ·  Avg shift: ${at}`;
-    }
-    ctx.fillStyle = theme.sub;
-    ctx.font = `500 18px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, subLine, width - margin * 2), margin, 72);
-
-    // Load thumbnails in parallel
-    const imgMap = new Map();
-    const frameIds = [...new Set(rows.flat().map((m) => m && m.frameId).filter(Boolean))];
-    await Promise.all(
-      frameIds.map(async (fid) => {
-        try {
-          const rec = await SessionStore.getFrame(fid);
-          if (rec && rec.blob instanceof Blob) {
-            imgMap.set(fid, await loadImageFromBlob(rec.blob));
-          }
-        } catch (_) {
-          // Leave missing -> placeholder
-        }
-      })
-    );
-
-    const colW = (width - margin * 2 - gap * (cols - 1)) / cols;
-    for (let c = 0; c < cols; c++) {
-      const s = list[c];
-      const cx = margin + c * (colW + gap);
-      const cy = headerH;
-
-      // Column header card
-      roundRectPath(ctx, cx, cy, colW, colHdrH - 10, 14);
-      ctx.fillStyle = theme.pill;
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = theme.line;
-      ctx.stroke();
-
-      ctx.fillStyle = theme.text;
-      ctx.font = `700 20px ${FONT_STACK}`;
-      ctx.textBaseline = 'top';
-      const cTitle = [(s.meta && s.meta.song) || groupNames[s.groupId] || videoOf(s.videoId), outfitLabel(s)].filter(Boolean).join(' · ');
-      ctx.fillText(truncateText(ctx, cTitle, colW - 24), cx + 12, cy + 10);
-      ctx.fillStyle = theme.sub;
-      ctx.font = `500 14px ${FONT_STACK}`;
-      const cSub = [s.meta && s.meta.show, s.meta && s.meta.date].filter(Boolean).join(' · ') || '—';
-      ctx.fillText(truncateText(ctx, cSub, colW - 24), cx + 12, cy + 35);
-
-      for (let r = 0; r < rows.length; r++) {
-        const m = rows[r][c];
-        if (!m) continue;
-        const ry = cy + colHdrH + r * (rowH + rowGap);
-        roundRectPath(ctx, cx, ry, colW, rowH, 14);
-        ctx.fillStyle = theme.isLight ? 'rgba(255, 255, 255, 0.78)' : 'rgba(15, 23, 42, 0.52)';
-        ctx.fill();
-        ctx.lineWidth = 1.5;
-        const tier = scoreToTier(m.score);
-        ctx.strokeStyle = tier ? (tier === 'A' ? theme.accent : tierBorderColor(tier)) : theme.line;
-        ctx.stroke();
-
-        // Thumbnail
-        const tx = cx + 10;
-        const ty = ry + 10;
-        const tw = 74;
-        const th = rowH - 20;
-        ctx.save();
-        roundRectPath(ctx, tx, ty, tw, th, 10);
-        ctx.clip();
-        const im = m.frameId ? imgMap.get(m.frameId) : null;
-        if (im) {
-          const sr = sourceRect(im.naturalWidth || im.width, im.naturalHeight || im.height, tw / th, m.crop);
-          ctx.drawImage(im, sr.sx, sr.sy, sr.sw, sr.sh, tx, ty, tw, th);
-        } else {
-          ctx.fillStyle = theme.empty;
-          ctx.fillRect(tx, ty, tw, th);
-        }
-        ctx.restore();
-
-        // Text info
-        const ix = tx + tw + 12;
-        const iw = colW - (ix - cx) - 12;
-        ctx.fillStyle = theme.text;
-        ctx.font = `700 18px ${FONT_STACK}`;
-        ctx.textBaseline = 'top';
-        ctx.fillText(truncateText(ctx, m.name, iw), ix, ry + 14);
-
-        if (typeof m.score === 'number' && Number.isFinite(m.score)) {
-          let scoreLine = `${m.score.toFixed(1)} (${tier})`;
-          const d = compareCellDelta(rows[r], c);
-          if (d) scoreLine += `  ${d.text}`;
-          ctx.fillStyle = tier === 'S' ? (theme.isLight ? theme.mvp : '#fde047') : theme.accent;
-          ctx.font = `700 15px ${FONT_STACK}`;
-          ctx.fillText(truncateText(ctx, scoreLine, iw), ix, ry + 42);
-        } else {
-          ctx.fillStyle = theme.sub;
-          ctx.font = `500 14px ${FONT_STACK}`;
-          ctx.fillText('Unrated', ix, ry + 42);
-        }
-
-        const extra = [Array.isArray(m.tags) ? m.tags.join(' · ') : '', m.note || ''].filter(Boolean).join(' — ');
-        if (extra) {
-          ctx.fillStyle = theme.sub;
-          ctx.font = `500 13px ${FONT_STACK}`;
-          ctx.fillText(truncateText(ctx, extra, iw), ix, ry + 70);
-        }
-      }
-    }
-
-    // Footer
-    const fy = height - footerH;
-    ctx.strokeStyle = theme.line;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(margin, fy);
-    ctx.lineTo(width - margin, fy);
-    ctx.stroke();
-
-    const fLeft = [
-      settings.cardFooter ? settings.cardFooter.trim() : '',
-      settings.handle ? `@${settings.handle.replace(/^@/, '')}` : '',
-      'K-Pop Fit Rater',
-    ].filter(Boolean).join(' · ');
-    ctx.fillStyle = theme.sub;
-    ctx.font = `500 16px ${FONT_STACK}`;
-    ctx.textBaseline = 'middle';
-    ctx.fillText(truncateText(ctx, fLeft, width - margin * 2), margin, fy + footerH / 2);
-
-    return canvas;
-  }
-
-  async function renderTierListCard(session, settings, rosterName) {
-    if (document.fonts && document.fonts.ready) {
-      await document.fonts.ready;
-    }
-    setTierCuts(settings.tierCuts);
-    const theme = resolveCardTheme(settings);
-
-    const orderedMembers = (session.order || [])
-      .map((id) => {
-        const m = session.members && session.members[id];
-        return m ? { id, ...m } : null;
-      })
-      .filter(Boolean);
-    const visibleMembers = settings.includeMissing
-      ? orderedMembers
-      : orderedMembers.filter((m) => Boolean(m.frameId));
-    const buckets = groupMembersByTier(visibleMembers);
-    const tierOrder = ['S', 'A', 'B', 'C', 'D'];
-    if (buckets.unrated.length > 0) tierOrder.push('unrated');
-
-    const tierColors = {
-      S: { bg: '#f59e0b', fg: '#18181b', label: 'S' },
-      A: { bg: theme.accent || '#8b5cf6', fg: '#ffffff', label: 'A' },
-      B: { bg: '#0ea5e9', fg: '#0f172a', label: 'B' },
-      C: { bg: '#10b981', fg: '#0f172a', label: 'C' },
-      D: { bg: '#64748b', fg: '#f8fafc', label: 'D' },
-      unrated: { bg: '#27273a', fg: '#cbd5e1', label: '—' },
-    };
-
-    const width = 1440;
-    const margin = 24;
-    const headerH = 88;
-    const footerH = 46;
-    const labelW = 54;
-    const gap = 10;
-    const { w: tileW, h: tileH } = TIER_TILE;
-    const rowPad = 6;
-    const rowGap = 8;
-    const maxPerRow = Math.max(1, Math.floor((width - margin * 2 - labelW - gap - rowPad * 2) / (tileW + gap)));
-
-    const rowHeights = tierOrder.map((key) => {
-      const count = buckets[key].length;
-      if (count === 0) return 52;
-      const lines = Math.ceil(count / maxPerRow);
-      return lines * tileH + (lines - 1) * gap + rowPad * 2;
-    });
-    const rowsTotalH = rowHeights.reduce((a, b) => a + b, 0) + Math.max(0, tierOrder.length - 1) * rowGap;
-    const height = margin + headerH + rowsTotalH + 14 + footerH;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Tier List Canvas 2D context unavailable.');
-
-    const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-    theme.bg.forEach((color, i) => bgGrad.addColorStop(i / 2, color));
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, width, height);
-
-    const accentFrame = normalizeAccentFrame(settings.cardAccentFrame);
-    if (accentFrame === 'glow') {
-      const glow = ctx.createRadialGradient(width * 0.5, height * 0.08, 40, width * 0.5, height * 0.5, height * 0.72);
-      glow.addColorStop(0, theme.isLight ? 'rgba(255, 255, 255, 0.25)' : 'rgba(255, 255, 255, 0.08)');
-      glow.addColorStop(1, theme.isLight ? 'rgba(0, 0, 0, 0.06)' : 'rgba(0, 0, 0, 0.28)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, width, height);
-      ctx.save();
-      roundRectPath(ctx, 14, 14, width - 28, height - 28, 22);
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = theme.accent;
-      ctx.globalAlpha = 0.65;
-      ctx.stroke();
-      ctx.restore();
-    } else if (accentFrame === 'thin') {
-      ctx.save();
-      roundRectPath(ctx, 14, 14, width - 28, height - 28, 20);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = theme.line;
-      ctx.stroke();
-      ctx.restore();
-    } else if (accentFrame === 'double') {
-      ctx.save();
-      roundRectPath(ctx, 12, 12, width - 24, height - 24, 22);
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = theme.accent;
-      ctx.globalAlpha = 0.55;
-      ctx.stroke();
-      roundRectPath(ctx, 20, 20, width - 40, height - 40, 16);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = theme.line;
-      ctx.globalAlpha = 0.9;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    const stats = computeSessionRatings(orderedMembers);
-    const padX = margin + 4;
-    const showAverage = settings.showAverage && settings.showScores;
-    const avgMeasure = showAverage ? 190 : 0;
-    const groupTitle = rosterName || session.groupId || 'K-Pop Fit Rater';
-    const songTitle = (session.meta && session.meta.song) || '';
-    const headerMain = songTitle ? `${groupTitle} · ${songTitle}` : groupTitle;
-
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = theme.text;
-    ctx.font = `800 36px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, headerMain, width - padX * 2 - avgMeasure), padX, margin + 4);
-
-    const subParts = [];
-    if (session.meta && session.meta.show) subParts.push(session.meta.show);
-    if (session.meta && session.meta.date) subParts.push(session.meta.date);
-    subParts.push('Tier List');
-    const subText = subParts.join(' · ');
-    const eraBadge = normalizeEraBadge(settings.cardEraBadge);
-    let eraW = 0;
-    if (eraBadge) {
-      ctx.save();
-      ctx.font = `700 14px ${FONT_STACK}`;
-      eraW = Math.min(200, Math.ceil(ctx.measureText(eraBadge).width) + 22);
-      ctx.restore();
-    }
-    const maxSubW = width - padX * 2 - avgMeasure - (eraW > 0 ? eraW + 12 : 0);
-    ctx.font = `500 19px ${FONT_STACK}`;
-    const truncSub = truncateText(ctx, subText, maxSubW);
-    ctx.fillStyle = theme.sub;
-    ctx.fillText(truncSub, padX, margin + 48);
-    if (eraBadge && eraW > 0) {
-      const bx = padX + ctx.measureText(truncSub).width + 10;
-      const by = margin + 45;
-      roundRectPath(ctx, bx, by, eraW, 24, 999);
-      ctx.fillStyle = theme.pill;
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = theme.accent;
-      ctx.stroke();
-      ctx.fillStyle = theme.text;
-      ctx.font = `700 14px ${FONT_STACK}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(truncateText(ctx, eraBadge, eraW - 16), bx + eraW / 2, by + 13);
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-    }
-
-    if (showAverage) {
-      const avgText = stats.average !== null ? `AVG ${stats.average.toFixed(1)}` : 'UNRATED';
-      const pillW = 158;
-      const pillH = 42;
-      const pillX = width - padX - pillW;
-      const pillY = margin + 16;
-      roundRectPath(ctx, pillX, pillY, pillW, pillH, 999);
-      ctx.fillStyle = theme.pill;
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = theme.accent;
-      ctx.stroke();
-      ctx.fillStyle = theme.text;
-      ctx.font = `700 20px ${FONT_STACK}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(avgText, pillX + pillW / 2, pillY + pillH / 2 + 1);
-      ctx.textAlign = 'left';
-    }
-
-    // Load images
-    const imageMap = new Map();
-    await Promise.all(
-      visibleMembers.map(async (m) => {
-        if (!m.frameId) return;
-        try {
-          const rec = await SessionStore.getFrame(m.frameId);
-          if (rec && rec.blob instanceof Blob) {
-            imageMap.set(m.id, await loadImageFromBlob(rec.blob));
-          }
-        } catch (_) {
-          // Leave missing -> placeholder
-        }
-      })
-    );
-
-    // Draw tier rows
-    let curY = margin + headerH;
-    for (let ti = 0; ti < tierOrder.length; ti++) {
-      const key = tierOrder[ti];
-      const rh = rowHeights[ti];
-      const tc = tierColors[key];
-      const items = buckets[key];
-
-      // Row container
-      roundRectPath(ctx, margin, curY, width - margin * 2, rh, 14);
-      ctx.fillStyle = theme.isLight ? 'rgba(255, 255, 255, 0.72)' : 'rgba(15, 23, 42, 0.56)';
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = theme.line;
-      ctx.stroke();
-
-      // Left tier badge block
-      roundRectPath(ctx, margin, curY, labelW, rh, 12);
-      ctx.fillStyle = tc.bg;
-      ctx.fill();
-      ctx.fillStyle = tc.fg;
-      ctx.font = `800 ${key === 'unrated' ? 24 : 30}px ${FONT_STACK}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(tc.label, margin + labelW / 2, curY + rh / 2 + 1);
-      ctx.textAlign = 'left';
-
-      const startX = margin + labelW + rowPad + 4;
-      if (items.length === 0) {
-        ctx.fillStyle = theme.isLight ? 'rgba(100, 116, 139, 0.45)' : 'rgba(148, 163, 184, 0.4)';
-        ctx.font = `500 18px ${FONT_STACK}`;
-        ctx.textBaseline = 'middle';
-        ctx.fillText('—', startX + 10, curY + rh / 2);
-      } else {
-        for (let i = 0; i < items.length; i++) {
-          const m = items[i];
-          const col = i % maxPerRow;
-          const line = Math.floor(i / maxPerRow);
-          const tx = startX + col * (tileW + gap);
-          const ty = curY + rowPad + line * (tileH + gap);
-
-          ctx.save();
-          roundRectPath(ctx, tx, ty, tileW, tileH, 12);
-          ctx.clip();
-          const img = imageMap.get(m.id);
-          if (img) {
-            const sr = sourceRect(img.naturalWidth || img.width, img.naturalHeight || img.height, tileW / tileH, m.crop);
-            ctx.drawImage(img, sr.sx, sr.sy, sr.sw, sr.sh, tx, ty, tileW, tileH);
-          } else {
-            ctx.fillStyle = theme.empty;
-            ctx.fillRect(tx, ty, tileW, tileH);
-            ctx.fillStyle = '#52525b';
-            ctx.font = `600 16px ${FONT_STACK}`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText('No Photo', tx + tileW / 2, ty + tileH / 2 - 10);
-            ctx.textAlign = 'left';
-          }
-
-          const g = ctx.createLinearGradient(0, ty + tileH - 70, 0, ty + tileH);
-          g.addColorStop(0, 'rgba(0,0,0,0)');
-          g.addColorStop(1, 'rgba(0,0,0,0.88)');
-          ctx.fillStyle = g;
-          ctx.fillRect(tx, ty + tileH - 70, tileW, 70);
-
-          if (settings.showScores && typeof m.score === 'number' && Number.isFinite(m.score)) {
-            roundRectPath(ctx, tx + tileW - 58, ty + 8, 50, 30, 8);
-            ctx.fillStyle = key === 'S' ? 'rgba(245, 158, 11, 0.94)' : 'rgba(15, 23, 42, 0.85)';
-            ctx.fill();
-            ctx.fillStyle = key === 'S' ? '#18181b' : '#f8fafc';
-            ctx.font = `800 16px ${FONT_STACK}`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(m.score.toFixed(1), tx + tileW - 33, ty + 24);
-            ctx.textAlign = 'left';
-          }
-
-          ctx.fillStyle = '#ffffff';
-          ctx.font = `700 20px ${FONT_STACK}`;
-          ctx.textBaseline = 'bottom';
-          ctx.fillText(truncateText(ctx, m.name || '', tileW - 18), tx + 9, ty + tileH - 9);
-          ctx.restore();
-
-          roundRectPath(ctx, tx + 1, ty + 1, tileW - 2, tileH - 2, 12);
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = key === 'unrated' ? theme.line : tc.bg;
-          ctx.stroke();
-        }
-      }
-
-      curY += rh + rowGap;
-    }
-
-    // Footer
-    const fy = height - footerH;
-    ctx.strokeStyle = theme.line;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(padX, fy);
-    ctx.lineTo(width - padX, fy);
-    ctx.stroke();
-
-    const fCenterY = fy + footerH / 2 + 2;
-    ctx.textBaseline = 'middle';
-    const leftLabel = [
-      settings.cardFooter ? settings.cardFooter.trim() : '',
-      settings.handle ? `@${settings.handle.replace(/^@/, '')}` : '',
-      settings.showVideoUrlOnCard && session.videoId ? `https://youtu.be/${videoOf(session.videoId)}` : '',
-      (session.meta && session.meta.videoTitle) || '',
-    ].filter(Boolean).join(' · ');
-    const mvpLabel = stats.mvpNames.length > 0 ? `MVP: ${stats.mvpNames.join(', ')}` : 'MVP: —';
-    const showMvp = settings.showMvp && settings.showScores;
-    const mvpMaxW = showMvp ? 380 : 0;
-
-    ctx.fillStyle = theme.sub;
-    ctx.font = `500 18px ${FONT_STACK}`;
-    ctx.fillText(truncateText(ctx, leftLabel, width - padX * 2 - mvpMaxW - 20), padX, fCenterY);
-
-    if (showMvp) {
-      ctx.fillStyle = theme.mvp;
-      ctx.font = `700 18px ${FONT_STACK}`;
-      ctx.textAlign = 'right';
-      ctx.fillText(truncateText(ctx, mvpLabel, mvpMaxW), width - padX, fCenterY);
-      ctx.textAlign = 'left';
-    }
-
-    if (settings.cardWatermark && settings.handle) {
-      const wmText = `@${settings.handle.replace(/^@/, '')}`;
-      ctx.save();
-      ctx.globalAlpha = 0.34;
-      ctx.fillStyle = theme.text;
-      ctx.font = `700 16px ${FONT_STACK}`;
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText(truncateText(ctx, wmText, 260), width - padX, fy - 10);
-      ctx.restore();
-    }
-
-    return canvas;
-  }
-
   // =========================================================================
   // 14. App State & Persistence Coordinator
   // =========================================================================
@@ -4879,10 +2015,9 @@
   let outfitNames = {}; // Their own names, by session id, for the ones that have one
   let addingOutfit = false;
   let loadToken = 0;
-  let activeTab = 'session'; // 'session' | 'members' | 'library' | 'export' | 'settings'
+  let activeTab = 'session'; // The script has session, unsent, members and settings. The app adds its own.
   let drawerOpen = false;
   let selectedStagingId = '';
-  let cropMemberId = '';
   let saveTimer = null;
   let dirtySave = false;
   let conflictWarning = '';
@@ -5192,8 +2327,9 @@
         if (!saved || !saved.ok) return;
       }
       const numbers = [...await listOutfits(from.videoId), from].map((s) => outfitNumber(s.videoId));
+      const number = Math.max(Math.max(...numbers) + 1, outfitNumber(unusedOutfitId(from.videoId)));
       if (session !== from) return;
-      const next = createEmptySession(outfitId(from.videoId, Math.max(...numbers) + 1), { id: from.groupId, members: activeSessionMembers(from) }, {});
+      const next = createEmptySession(outfitId(from.videoId, number), { id: from.groupId, members: activeSessionMembers(from) }, {});
       next.meta = JSON.parse(JSON.stringify(from.meta));
       next.startedByUser = true;
       await SessionStore.saveSessionWithRevision(next, 0, false);
@@ -5227,12 +2363,8 @@
       navRetryTimer = null;
     }
     conflictWarning = '';
-    cropMemberId = '';
-    rateMemberId = '';
-    rateShowOriginal = false;
     selectedStagingId = '';
-    openTagDropdownId = '';
-    enhancePendingPreview = null;
+    if (IN_APP) closeAppViews();
     detectedConfidence = {};
     undoStack.length = 0;
     updateUndoButton();
@@ -5255,6 +2387,7 @@
       }
       if (token !== loadToken) return; // A newer load took over
       if (existing) videoId = existing.videoId;
+      else if (create) videoId = unusedOutfitId(videoId);
       videoOutfits = [...new Set([...outfits.map((s) => s.videoId), videoId])].sort((a, b) => outfitNumber(a) - outfitNumber(b));
       outfitNames = Object.fromEntries(outfits.map((s) => [s.videoId, s.meta.outfitName]));
       if (create) {
@@ -5341,7 +2474,6 @@
     }
     logStatus('Nothing captured. Press the session button for this video first.', 'warn');
     activeTab = 'session';
-    cropMemberId = '';
     toggleDrawer(true);
     renderActiveTab();
     return false;
@@ -5378,7 +2510,7 @@
 
   function stagingFullMessage() {
     return settings.keepAllCaptures
-      ? `Staging full (${settings.maxStaging}); oldest item moved to the Library.`
+      ? `Staging full (${settings.maxStaging}); oldest item ${IN_APP ? 'moved to the Library' : 'left staging. It still goes to the app'}.`
       : `Staging full (${settings.maxStaging}); oldest item dropped.`;
   }
 
@@ -5703,8 +2835,6 @@
     if (currentPageVideoId() === videoOf(vid) && session && session.videoId === vid) {
       videoToast(memberName ? `${shots.length} frames for ${memberName}` : `${shots.length} frames ready to pick`);
       activeTab = 'session';
-      cropMemberId = '';
-      rateMemberId = '';
       if (!drawerOpen) toggleDrawer(true);
       renderActiveTab();
     }
@@ -5810,7 +2940,7 @@
       logStatus(stagingFullMessage(), 'warn');
     }
     session.members[memberId].frameId = '';
-    if (cropMemberId === memberId) cropMemberId = '';
+    if (IN_APP) closeCropper(memberId);
     scheduleSave();
     renderActiveTab();
   }
@@ -5823,7 +2953,7 @@
     if (!fid) return;
     const name = member.name || 'member';
     member.frameId = '';
-    if (cropMemberId === memberId) cropMemberId = '';
+    if (IN_APP) closeCropper(memberId);
     const stillUsedInCurrent =
       activeSessionMembers(session).some((m) => m.frameId === fid) ||
       (Array.isArray(session.staging) && session.staging.some((x) => x.frameId === fid));
@@ -5887,79 +3017,6 @@
       onDrop(dragged);
     });
   }
-
-  let rateShowOriginal = false;
-  // Lets the children of a list be dragged into a new order. onDrop gets the ids in that order.
-  function makeSortable(list, onDrop) {
-    const items = () => Array.from(list.children);
-    const ids = () => items().map((node) => node.dataset.id);
-    let drag = null; // { node, id, startX, startY, grabX, grabY, before, moved }
-
-    // Moves the others around the dragged one, since moving that one would end its pointer capture
-    const place = (target, after) => {
-      const { node } = drag;
-      const rest = items().filter((n) => n !== node);
-      const at = rest.indexOf(target) + (after ? 1 : 0);
-      if (items().indexOf(node) === at) return;
-      rest.slice(0, at).forEach((n) => list.insertBefore(n, node));
-      rest.slice(at).forEach((n) => list.appendChild(n));
-    };
-    const follow = (e) => {
-      const { node } = drag;
-      node.style.transform = '';
-      const box = node.getBoundingClientRect();
-      node.style.transform = `translate(${e.clientX - drag.grabX - box.left}px, ${e.clientY - drag.grabY - box.top}px)`;
-    };
-    const finish = (keep) => {
-      if (!drag) return;
-      const { node, moved, before } = drag;
-      drag = null;
-      node.classList.remove('is-dragging');
-      node.style.transform = '';
-      if (!moved) return;
-      const after = ids();
-      if (keep && list.isConnected && after.join() !== before.join()) {
-        onDrop(after, node.dataset.id);
-        return;
-      }
-      before.forEach((id) => {
-        const match = items().find((n) => n.dataset.id === id);
-        if (match) list.appendChild(match);
-      });
-    };
-
-    list.addEventListener('pointerdown', (e) => {
-      const node = items().find((n) => n.contains(e.target));
-      if (drag || !node || e.button !== 0 || (e.target && e.target.closest && e.target.closest('button'))) return;
-      const box = node.getBoundingClientRect();
-      drag = { node, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, grabX: e.clientX - box.left, grabY: e.clientY - box.top, before: ids(), moved: false };
-      try { node.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-    });
-    list.addEventListener('pointermove', (e) => {
-      if (!drag || e.pointerId !== drag.pointerId) return;
-      if (!drag.moved) {
-        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 4) return;
-        drag.moved = true;
-        drag.node.classList.add('is-dragging');
-      }
-      const over = items().find((n) => {
-        if (n === drag.node) return false;
-        const b = n.getBoundingClientRect();
-        return e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom;
-      });
-      if (over) {
-        const b = over.getBoundingClientRect();
-        place(over, e.clientX > b.left + b.width / 2);
-      }
-      follow(e);
-    });
-    list.addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.pointerId) finish(true); });
-    list.addEventListener('pointercancel', () => finish(false));
-    list.addEventListener('lostpointercapture', () => finish(false));
-  }
-
-  let soloMemberId = ''; // Member shown by the 'One per member' card
-  let rateFullFrame = false; // Show the whole photo in the rate view instead of the crop
 
   function renderBurstCard(burst) {
     const card = el('div', 'card burst-card');
@@ -6074,9 +3131,14 @@
     return card;
   }
 
+  // The app's cropper and rate view take over the Session tab while they're open
+  function isAppViewOpen() {
+    return IN_APP && Boolean(cropMemberId || isRating());
+  }
+
   // Keys that apply to what is picked in the panel: a burst, or a selected staged picture
   function handlePickKeys(event) {
-    const visible = drawerOpen && activeTab === 'session' && session && !cropMemberId && !isRating() &&
+    const visible = drawerOpen && activeTab === 'session' && session && !isAppViewOpen() &&
       (isPopoutOpen() || !document.fullscreenElement);
     if (!visible || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
     const burst = pendingBurst();
@@ -6118,370 +3180,6 @@
     event.stopPropagation();
     act();
     return true;
-  }
-
-  // --- Rate view: one member at a time, all from the keyboard ---
-  let rateMemberId = ''; // '' when the view is closed
-  let rateImage = { frameId: '', url: '' };
-
-  function clearRateImage() {
-    if (rateImage.url) revokeObjectUrl(rateImage.url);
-    rateImage = { frameId: '', url: '' };
-  }
-
-  function isRating() {
-    return Boolean(rateMemberId && session && session.members[rateMemberId]);
-  }
-
-  function openRate(memberId) {
-    if (!session) {
-      logStatus('Start or open a session first.', 'warn');
-      return;
-    }
-    const first = memberId || session.order.find((id) => session.members[id] && session.members[id].score === null) || session.order[0];
-    if (!first) return;
-    rateMemberId = first;
-    selectedStagingId = '';
-    cropMemberId = '';
-    activeTab = 'session';
-    if (!drawerOpen) toggleDrawer(true);
-    renderActiveTab();
-  }
-
-  function closeRate() {
-    rateMemberId = '';
-    clearRateImage();
-    renderActiveTab();
-  }
-
-  function moveRate(by) {
-    if (!session) { closeRate(); return; }
-    const ids = session.order.filter((id) => session.members[id]);
-    if (ids.length === 0) { closeRate(); return; }
-    const at = ids.indexOf(rateMemberId);
-    rateMemberId = ids[(at + by + ids.length) % ids.length];
-    renderActiveTab();
-  }
-
-  function setRating(change, label) {
-    if (!session) return;
-    const member = session.members[rateMemberId];
-    if (!member) return;
-    pushUndo(`${label} for ${member.name}`, session);
-    change(member);
-    scheduleSave();
-    renderActiveTab();
-  }
-
-  function makeFavoriteButton(member, onClick) {
-    const b = el('button', `btn sm fav-btn ${member.favorite ? 'is-fav' : ''}`, member.favorite ? '♥' : '♡');
-    b.type = 'button';
-    b.title = member.favorite ? 'Remove from favorites' : 'Mark as a favorite. Favorites win ties.';
-    b.setAttribute('aria-label', `Favorite ${member.name}`);
-    b.setAttribute('aria-pressed', String(Boolean(member.favorite)));
-    b.addEventListener('click', onClick);
-    return b;
-  }
-
-  function toggleTag(tag) {
-    setRating((m) => {
-      const cur = Array.isArray(m.tags) ? m.tags : [];
-      m.tags = cur.includes(tag) ? cur.filter((t) => t !== tag) : [...cur, tag];
-    }, 'tag');
-  }
-
-  function runRateAction(action) {
-    if (!session) return;
-    const member = session.members[rateMemberId];
-    if (!member) return;
-    if (action.type === 'score') setRating((m) => { m.score = action.value; }, 'score');
-    else if (action.type === 'tier') setRating((m) => { m.score = tierToDefaultScore(action.value); }, 'tier');
-    else if (action.type === 'half') {
-      if (toggleHalf(member.score) !== member.score) setRating((m) => { m.score = toggleHalf(m.score); }, 'half point');
-    } else if (action.type === 'clear') {
-      if (member.score !== null) setRating((m) => { m.score = null; }, 'clear score');
-    } else if (action.type === 'move') moveRate(action.by);
-    else if (action.type === 'exit') closeRate();
-    else if (action.type === 'favorite') setRating((m) => { m.favorite = !m.favorite; }, 'favorite');
-    else if (action.type === 'note') {
-      const note = bodyEl.querySelector('.rate-note');
-      if (note) note.focus();
-    } else if (action.type === 'tag') {
-      const tag = (settings.tags || DEFAULT_TAGS)[action.index];
-      if (tag) toggleTag(tag);
-    }
-  }
-
-  function handleRateKeys(event) {
-    if (!isRating() || !drawerOpen || activeTab !== 'session' || cropMemberId) return false;
-    if (!isPopoutOpen() && document.fullscreenElement) return false;
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
-    const action = rateKeyAction(event.code);
-    if (!action) return false;
-    // Enter on a focused button still presses that button
-    const first = typeof event.composedPath === 'function' ? event.composedPath()[0] : event.target;
-    if (event.code === 'Enter' && first && String(first.tagName).toUpperCase() === 'BUTTON') return false;
-    event.preventDefault();
-    event.stopPropagation();
-    runRateAction(action);
-    return true;
-  }
-
-  // Shows the part of a photo the crop picks, at any size, in a box of the given shape
-  function cropBox(tag, aspect, crop, full) {
-    const box = el(tag, `rate-crop ${full ? 'is-full' : ''}`);
-    box.style.aspectRatio = String(aspect);
-    const img = document.createElement('img');
-    img.alt = '';
-    img.draggable = false;
-    img.addEventListener('load', () => {
-      const w = img.naturalWidth;
-      const h = img.naturalHeight;
-      if (!(w > 0 && h > 0 && aspect > 0)) return;
-      const r = full
-        ? { sx: Math.min(0, (w - h * aspect) / 2), sy: Math.min(0, (h - w / aspect) / 2), sw: Math.max(w, h * aspect), sh: Math.max(h, w / aspect) }
-        : sourceRect(w, h, aspect, crop);
-      if (!(r.sw > 0 && r.sh > 0)) return;
-      img.style.width = `${(w / r.sw) * 100}%`;
-      img.style.height = `${(h / r.sh) * 100}%`;
-      img.style.left = `${(-r.sx / r.sw) * 100}%`;
-      img.style.top = `${(-r.sy / r.sh) * 100}%`;
-    });
-    box.appendChild(img);
-    return { box, img };
-  }
-
-  function heartShape() {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 100 100');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', 'M50 90C16 66 5 50 5 32C5 17 16 8 28 8C38 8 46 13 50 22C54 13 62 8 72 8C84 8 95 17 95 32C95 50 84 66 50 90Z');
-    path.setAttribute('fill', '#e83e79');
-    path.setAttribute('stroke', '#ffffff');
-    path.setAttribute('stroke-width', '7');
-    path.setAttribute('stroke-linejoin', 'round');
-    path.setAttribute('paint-order', 'stroke');
-    svg.appendChild(path);
-    return svg;
-  }
-
-  // The members as small photos, for jumping between them
-  function makeRateMembers(token) {
-    const strip = el('div', 'rate-members');
-    const shape = { lookbook: 0.55, photocard: 0.9, musicshow: 1.5 }[panelLookName()];
-    for (const id of session.order) {
-      const m = session.members[id];
-      if (!m) continue;
-      const tier = scoreToTier(m.score);
-      const b = el('button', `rate-thumb ${tier ? `tier-${tier}` : ''} ${id === rateMemberId ? 'active' : ''}`);
-      b.type = 'button';
-      if (id === rateMemberId) b.setAttribute('aria-current', 'true');
-      const { box, img } = cropBox('span', shape, m.crop);
-      if (m.frameId) {
-        getThumbUrl(m.frameId).then((url) => {
-          if (token === renderToken && url) img.src = url;
-        }).catch(() => {});
-      } else box.replaceChildren(el('span', 'rate-empty', 'No photo'));
-      const label = el('span', 'rate-thumb-label');
-      label.append(el('span', '', m.name), el('span', '', m.score === null ? '' : formatRatingDisplay(m.score, settings.ratingMode)));
-      b.append(box, label);
-      b.addEventListener('click', () => openRate(id));
-      strip.appendChild(b);
-    }
-    return strip;
-  }
-
-  function renderRateView(token) {
-    const member = session.members[rateMemberId];
-    if (!member) {
-      closeRate();
-      return;
-    }
-    const card = el('div', 'card rate-card');
-    const button = (cls, label, onClick) => {
-      const b = el('button', `btn sm ${cls}`, label);
-      b.type = 'button';
-      b.addEventListener('click', onClick);
-      return b;
-    };
-
-    const look = panelLookName();
-    const styled = look !== 'classic';
-    const rateTopBar = el('div', 'rate-top-bar');
-    const who = el('div', 'row');
-    let ratedTotal = 0;
-    let memberTotal = 0;
-    for (const id of session.order) {
-      const m = session.members[id];
-      if (!m) continue;
-      memberTotal += 1;
-      if (normalizeScore(m.score) !== null) ratedTotal += 1;
-      const score = m.score === null ? '' : ` · ${formatRatingDisplay(m.score, settings.ratingMode)}`;
-      who.appendChild(button(id === rateMemberId ? 'active' : '', `${m.name}${score}`, () => openRate(id)));
-    }
-    rateTopBar.appendChild(who);
-    rateTopBar.appendChild(el('span', 'rate-progress', `${ratedTotal} / ${memberTotal} rated`));
-    if (!styled) card.appendChild(rateTopBar);
-
-    const rateLayout = el('div', 'rate-layout');
-    const photoCol = el('div', 'rate-photo-col');
-    const ctrlCol = el('div', 'rate-ctrl-col');
-    const scoreText = member.score === null ? '' : formatRatingDisplay(member.score, settings.ratingMode);
-    const headline = el('div', styled ? 'rate-headline' : 'row-between');
-    const nameEl = el('strong', styled ? 'rate-stage-name' : 'rate-name', member.name);
-    const scoreEl = el('strong', styled ? 'rate-stage-score' : 'rate-score', scoreText || (styled ? '' : 'Not rated'));
-    const tier = scoreToTier(member.score);
-    const stage = el('div', `rate-stage ${tier ? `tier-${tier}` : ''}`);
-    if (!styled) {
-      headline.append(nameEl, scoreEl);
-      ctrlCol.appendChild(headline);
-    }
-
-    // In a look the photo is cropped to its shape. Clicking it shows the whole frame.
-    const shape = { lookbook: 0.8, photocard: PHOTOCARD_PHOTO, musicshow: 1.08 }[look];
-    const stagePhoto = styled ? cropBox('button', shape, member.crop, rateFullFrame) : null;
-    if (styled) {
-      stage.style.setProperty('--shape', String(shape));
-      stagePhoto.box.type = 'button';
-      stagePhoto.box.setAttribute('aria-label', rateFullFrame ? 'Show the cropped photo' : 'Show the whole frame');
-      stagePhoto.box.title = stagePhoto.box.getAttribute('aria-label');
-      stagePhoto.box.addEventListener('click', () => {
-        rateFullFrame = !rateFullFrame;
-        renderActiveTab();
-      });
-      stage.appendChild(stagePhoto.box);
-      if (look === 'photocard') {
-        if (scoreText) scoreEl.prepend(heartShape());
-        stage.append(nameEl, scoreEl);
-        card.appendChild(makeRateMembers(token));
-        photoCol.appendChild(stage);
-      } else if (look === 'lookbook') {
-        const wrap = el('div', 'rate-stage-wrap');
-        const side = el('div', 'rate-side');
-        side.appendChild(makeRateMembers(token));
-        wrap.append(stage, side);
-        photoCol.append(wrap, nameEl);
-        headline.appendChild(scoreEl);
-        ctrlCol.appendChild(headline);
-      } else {
-        headline.append(nameEl, scoreEl);
-        photoCol.append(stage, headline);
-      }
-    }
-
-    if (member.frameId) {
-      const hasOrig = Boolean(member.originalFrameId);
-      const showFrameId = hasOrig && rateShowOriginal ? member.originalFrameId : member.frameId;
-      const img = styled ? stagePhoto.img : document.createElement('img');
-      img.alt = member.name;
-      if (!styled) {
-        img.className = 'rate-photo';
-        photoCol.appendChild(img);
-      }
-      if (rateImage.frameId === showFrameId) img.src = rateImage.url;
-      else {
-        SessionStore.getFrame(showFrameId).then((rec) => {
-          if (token !== renderToken || !rec || !(rec.blob instanceof Blob)) return;
-          clearRateImage();
-          rateImage = { frameId: showFrameId, url: makeObjectUrl(rec.blob) };
-          img.src = rateImage.url;
-        }).catch((err) => logStatus(`Could not load the photo: ${err.message}`, 'warn'));
-      }
-      if (hasOrig) {
-        const flipBtn = button(rateShowOriginal ? 'active' : '', rateShowOriginal ? 'Showing: Original (click for Enhanced)' : 'Showing: Enhanced (click for Original)', () => {
-          rateShowOriginal = !rateShowOriginal;
-          renderActiveTab();
-        });
-        flipBtn.style.marginTop = '6px';
-        photoCol.appendChild(flipBtn);
-      }
-    } else if (styled) {
-      stagePhoto.box.replaceChildren(el('span', 'rate-empty', 'No photo yet'));
-      stagePhoto.box.disabled = true;
-    } else {
-      photoCol.appendChild(el('div', 'rate-photo rate-empty muted', 'No photo yet'));
-    }
-
-    const scores = el('div', styled ? 'rate-scores' : 'row');
-    const whole = member.score === null ? 0 : Math.floor(member.score);
-    for (let n = 1; n <= 10; n++) {
-      const b = button(`${whole === n ? 'active' : ''} ${n <= whole ? 'on' : ''}`, String(n), () => runRateAction({ type: 'score', value: n }));
-      b.style.setProperty('--n', String(n));
-      scores.appendChild(b);
-    }
-    const halfBtn = button(styled && member.score !== null && member.score % 1 ? 'active' : '', '+.5', () => runRateAction({ type: 'half' }));
-    if (!styled) scores.appendChild(halfBtn);
-    ctrlCol.appendChild(scores);
-
-    const tiers = el('div', styled ? 'rate-tiers' : 'row');
-    for (const t of ['S', 'A', 'B', 'C', 'D']) {
-      const activeCls = scoreToTier(member.score) === t ? 'active' : '';
-      tiers.appendChild(button(`tier-btn tier-btn-${t} ${activeCls}`, t, () => runRateAction({ type: 'tier', value: t })));
-    }
-    const clearBtn = button('', 'Clear', () => runRateAction({ type: 'clear' }));
-    tiers.appendChild(styled ? halfBtn : clearBtn);
-    if (look === 'lookbook') headline.appendChild(tiers);
-    else ctrlCol.appendChild(tiers);
-
-    const tagRow = el('div', 'row');
-    const memberTags = Array.isArray(member.tags) ? member.tags : [];
-    const presets = settings.tags || DEFAULT_TAGS;
-    [...presets, ...memberTags.filter((t) => !presets.includes(t))].forEach((tag, i) => {
-      const key = i < presets.length && RATE_TAG_KEYS[i];
-      const pill = el('button', `tag-pill ${memberTags.includes(tag) ? 'selected' : ''}`, key ? `${key} · ${tag}` : tag);
-      pill.type = 'button';
-      pill.addEventListener('click', () => toggleTag(tag));
-      tagRow.appendChild(pill);
-    });
-    ctrlCol.appendChild(tagRow);
-
-    const note = document.createElement('input');
-    note.type = 'text';
-    note.className = 'rate-note';
-    note.placeholder = 'Short outfit note…';
-    note.value = member.note || '';
-    note.addEventListener('input', () => {
-      pushUndoOnce(`note:${rateMemberId}`, `note for ${member.name}`);
-      member.note = note.value;
-      scheduleSave();
-    });
-    // Typing keys are left alone, so Enter and Escape are handled here to get back to rating
-    note.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' && e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      note.blur();
-    });
-    ctrlCol.appendChild(note);
-
-    const nav = el('div', 'row rate-nav');
-    nav.appendChild(button('', styled ? 'Previous' : '← Previous', () => moveRate(-1)));
-    nav.appendChild(button('primary', styled ? 'Next' : 'Next →', () => moveRate(1)));
-    nav.appendChild(makeFavoriteButton(member, () => runRateAction({ type: 'favorite' })));
-    if (member.frameId) {
-      nav.appendChild(button('', 'Crop', () => {
-        cropMemberId = rateMemberId;
-        renderActiveTab();
-      }));
-    }
-    if (styled) nav.appendChild(clearBtn);
-    nav.appendChild(button('', 'Done', closeRate));
-    ctrlCol.appendChild(nav);
-    if (styled) ctrlCol.appendChild(el('span', 'rate-progress', `${ratedTotal} / ${memberTotal} rated`));
-    if (look === 'musicshow') ctrlCol.appendChild(makeRateMembers(token));
-    ctrlCol.appendChild(el('div', 'muted', '1–9 score, 0 is 10, . half point, S–D tier, letters tag, ← → member, L favorite, N note, Esc done'));
-    rateLayout.append(photoCol, ctrlCol);
-    card.appendChild(rateLayout);
-    bodyEl.appendChild(card);
-    const strip = card.querySelector('.rate-members');
-    const current = strip && strip.querySelector('.rate-thumb.active');
-    if (current) {
-      const s = strip.getBoundingClientRect();
-      const c = current.getBoundingClientRect();
-      strip.scrollLeft += c.left + c.width / 2 - s.left - s.width / 2;
-      strip.scrollTop += c.top + c.height / 2 - s.top - s.height / 2;
-    }
   }
 
   // =========================================================================
@@ -6579,24 +3277,24 @@
       outline: 2px solid #a78bfa;
       outline-offset: 2px;
     }
-    .body, .staging-strip, .status-log, .tag-dropdown-menu {
+    .body, .staging-strip, .status-log {
       scrollbar-width: thin;
       scrollbar-color: #3a3a4b transparent;
     }
-    .body::-webkit-scrollbar, .staging-strip::-webkit-scrollbar, .status-log::-webkit-scrollbar, .tag-dropdown-menu::-webkit-scrollbar {
+    .body::-webkit-scrollbar, .staging-strip::-webkit-scrollbar, .status-log::-webkit-scrollbar {
       width: 8px;
       height: 8px;
     }
-    .body::-webkit-scrollbar-track, .staging-strip::-webkit-scrollbar-track, .status-log::-webkit-scrollbar-track, .tag-dropdown-menu::-webkit-scrollbar-track {
+    .body::-webkit-scrollbar-track, .staging-strip::-webkit-scrollbar-track, .status-log::-webkit-scrollbar-track {
       background: transparent;
     }
-    .body::-webkit-scrollbar-thumb, .staging-strip::-webkit-scrollbar-thumb, .status-log::-webkit-scrollbar-thumb, .tag-dropdown-menu::-webkit-scrollbar-thumb {
+    .body::-webkit-scrollbar-thumb, .staging-strip::-webkit-scrollbar-thumb, .status-log::-webkit-scrollbar-thumb {
       background: #3a3a4b;
       border-radius: 999px;
       border: 2px solid transparent;
       background-clip: content-box;
     }
-    .body::-webkit-scrollbar-thumb:hover, .staging-strip::-webkit-scrollbar-thumb:hover, .status-log::-webkit-scrollbar-thumb:hover, .tag-dropdown-menu::-webkit-scrollbar-thumb:hover {
+    .body::-webkit-scrollbar-thumb:hover, .staging-strip::-webkit-scrollbar-thumb:hover, .status-log::-webkit-scrollbar-thumb:hover {
       background: #52526a;
       background-clip: content-box;
     }
@@ -6609,11 +3307,13 @@
       background: #191920;
       gap: 8px;
     }
+    .unsent-row { border-top: 1px solid #2e2e3b; padding-top: 8px; }
     .version { margin-left: 6px; font-size: 11px; font-weight: 600; color: #a78bfa; white-space: nowrap; }
     .brand { font-size: 14px; font-weight: 800; color: #f8fafc; letter-spacing: -0.01em; }
     .tabs {
       display: grid;
-      grid-template-columns: repeat(6, 1fr);
+      grid-auto-flow: column;
+      grid-auto-columns: 1fr;
       border-bottom: 1px solid #272730;
       background: #18181f;
     }
@@ -6702,7 +3402,6 @@
     .btn.primary:hover { background: #7c3aed; }
     .btn.danger { background: #3f1d24; border-color: #7f1d1d; color: #fecaca; }
     .btn.danger:hover { background: #4f222c; border-color: #b91c1c; }
-    .fav-btn.is-fav, .drawer.look .fav-btn.is-fav { color: #f43f5e; border-color: #f43f5e; }
     .btn.gold { background: #78350f; border-color: #f59e0b; color: #fef3c7; }
     .btn.active { background: #5b21b6; border-color: #a78bfa; color: #f5f3ff; }
     .muted { color: #a1a1aa; font-size: 11px; }
@@ -6752,49 +3451,12 @@
     }
     .stage-foot .muted { font-size: 10px; line-height: 1.1; }
     .stage-del.btn.sm { padding: 0 5px; font-size: 11px; line-height: 1.2; min-width: 18px; }
-    .library-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-      gap: 6px;
-    }
-    .library-item {
-      background: #121217;
-      border: 1px solid #2e2e38;
-      border-radius: 8px;
-      padding: 4px;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      min-width: 0;
-      transition: border-color 140ms ease, transform 140ms ease;
-    }
-    .library-item:hover { border-color: #6d28d9; transform: translateY(-1px); }
-    .library-item img {
-      width: 100%;
-      aspect-ratio: 16 / 9;
-      object-fit: cover;
-      border-radius: 4px;
-      background: #0f0f14;
-      display: block;
-    }
-    .library-item { font-size: 12px; }
-    .library-item .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .stage-item.selected {
       border-color: #a78bfa;
       background: #1b162d;
       box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.35);
     }
     .burst-card { border-color: #7c3aed; }
-    .session-thumb { width: 66px; min-width: 0; text-align: center; }
-    .session-thumb img { width: 66px; height: 44px; object-fit: cover; border-radius: 4px; display: block; }
-    .session-thumb .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
-    .in-popout .session-thumb, .in-popout .session-thumb img { width: 110px; }
-    .in-popout .session-thumb img { height: 70px; }
-    .rate-photo { width: 100%; height: 42vh; min-height: 200px; object-fit: contain; border-radius: 8px; background: #0f0f14; }
-    .rate-empty { display: flex; align-items: center; justify-content: center; }
-    .rate-name { font-size: 18px; }
-    .rate-score { font-size: 18px; color: #c4b5fd; }
-    .in-popout .rate-photo { height: 58vh; }
     .burst-big { width: 100%; max-height: 40vh; object-fit: contain; border-radius: 6px; background: #0f0f14; }
     .drop-over { outline: 2px dashed #a78bfa; outline-offset: -2px; }
     .stage-item img {
@@ -6816,13 +3478,6 @@
       transition: border-color 140ms ease, background 140ms ease;
     }
     .member-card:hover { border-color: #424258; }
-    .member-card:has(.tag-dropdown[open]) { position: relative; z-index: 20; }
-    .member-card.tier-S { border-left-color: #f59e0b; background: linear-gradient(90deg, rgba(245, 158, 11, 0.08), #171721 38%); }
-    .member-card.tier-A { border-left-color: #8b5cf6; background: linear-gradient(90deg, rgba(139, 92, 246, 0.08), #171721 38%); }
-    .member-card.tier-B { border-left-color: #38bdf8; background: linear-gradient(90deg, rgba(56, 189, 248, 0.07), #171721 38%); }
-    .member-card.tier-C { border-left-color: #94a3b8; }
-    .member-card.tier-D { border-left-color: #52525b; }
-    .session-progress { padding: 8px 10px; gap: 6px; }
     .toast-banner {
       position: absolute;
       left: 50%;
@@ -6864,75 +3519,6 @@
       cursor: pointer;
     }
     .thumb-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .tag-pill {
-      padding: 2px 7px;
-      border-radius: 999px;
-      font-size: 10px;
-      background: #23232e;
-      border: 1px solid #383848;
-      color: #d4d4d8;
-      cursor: pointer;
-    }
-    .tag-pill.selected { background: #4c1d95; border-color: #8b5cf6; color: #f5f3ff; }
-    .tag-dropdown { position: relative; display: inline-block; }
-    .tag-dropdown-btn { list-style: none; user-select: none; }
-    .tag-dropdown-btn::-webkit-details-marker { display: none; }
-    .tag-dropdown[open] > .tag-dropdown-btn { border-color: #8b5cf6; color: #f5f3ff; background: rgba(139, 92, 246, 0.22); }
-    .tag-dropdown-menu {
-      position: absolute;
-      left: 0;
-      top: calc(100% + 4px);
-      z-index: 25;
-      min-width: 190px;
-      max-height: 240px;
-      overflow-y: auto;
-      background: #1b1b26;
-      border: 1px solid #3f3f52;
-      border-radius: 8px;
-      padding: 6px;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
-    }
-    .tag-dropdown-item {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      padding: 4px 6px;
-      border-radius: 5px;
-      font-size: 11.5px;
-      color: #e4e4e7;
-      cursor: pointer;
-    }
-    .tag-dropdown-item:hover { background: #272736; }
-    .tag-dropdown-item.selected { background: rgba(139, 92, 246, 0.22); color: #f5f3ff; }
-    .tag-dropdown-input { width: 100% !important; margin-top: 3px; box-sizing: border-box; }
-    .crop-wrap {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 8px;
-      background: #101015;
-      border: 1px solid #2e2e3a;
-      border-radius: 10px;
-      padding: 10px;
-    }
-    .crop-canvas {
-      border-radius: 12px;
-      border: 2px solid #8b5cf6;
-      cursor: grab;
-      touch-action: none;
-      max-width: 100%;
-    }
-    .crop-canvas:active { cursor: grabbing; }
-    .preview-canvas {
-      width: 100%;
-      height: auto;
-      border-radius: 10px;
-      border: 1px solid #32323e;
-      display: block;
-    }
     .status-log {
       border-top: 1px solid #272730;
       background: #101015;
@@ -6964,17 +3550,6 @@
     }
     .member-action-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
     .member-action-group.secondary { margin-left: auto; }
-    .rate-top-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-    .rate-progress { font-size: 11px; font-weight: 700; color: #c4b5fd; white-space: nowrap; }
-    .export-sec-label {
-      font-size: 10px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: #a1a1aa;
-      margin-top: 2px;
-    }
-    .export-divider { height: 1px; background: #272735; margin: 2px 0; }
     .badge {
       display: inline-flex;
       align-items: center;
@@ -7010,49 +3585,7 @@
       padding: 1px 4px;
       pointer-events: none;
     }
-    .preset-chip { display: inline-flex; align-items: center; gap: 2px; }
-    .tier-btn.btn.sm { padding: 2px 7px; min-width: 26px; }
-    .score-row { flex-wrap: nowrap; }
-    .score-row input[type="number"] { flex: 0 0 52px; width: 52px; padding-right: 2px; }
-    .score-row .btn.sm { flex: 1 1 0; min-width: 0; max-width: 40px; padding-left: 2px; padding-right: 2px; }
-    .tier-btn-S:hover { border-color: rgba(245, 158, 11, 0.7); color: #fde047; }
-    .tier-btn-A:hover { border-color: rgba(139, 92, 246, 0.7); color: #ddd6fe; }
-    .tier-btn-B:hover { border-color: rgba(56, 189, 248, 0.7); color: #7dd3fc; }
-    .tier-btn-C:hover { border-color: rgba(16, 185, 129, 0.7); color: #6ee7b7; }
-    .tier-btn-D:hover { border-color: rgba(148, 163, 184, 0.65); color: #e2e8f0; }
-    .tier-btn-S.active { background: rgba(245, 158, 11, 0.25); border-color: #f59e0b; color: #fef08a; }
-    .tier-btn-A.active { background: rgba(139, 92, 246, 0.3); border-color: #a78bfa; color: #f5f3ff; }
-    .tier-btn-B.active { background: rgba(14, 165, 233, 0.25); border-color: #38bdf8; color: #bae6fd; }
-    .tier-btn-C.active { background: rgba(16, 185, 129, 0.25); border-color: #34d399; color: #a7f3d0; }
-    .tier-btn-D.active { background: rgba(100, 116, 139, 0.32); border-color: #94a3b8; color: #f1f5f9; }
-    input[type="text"].tag-input { width: 72px; padding: 2px 6px; font-size: 10px; }
-    .sub-tabs {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 4px;
-      background: #14141c;
-      border: 1px solid #2a2a36;
-      border-radius: 10px;
-      padding: 3px;
-    }
-    .sub-tab {
-      background: transparent;
-      color: #a1a1aa;
-      border: 1px solid transparent;
-      border-radius: 7px;
-      padding: 6px 8px;
-      font-size: 11.5px;
-      font-weight: 700;
-      cursor: pointer;
-      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-    }
-    .sub-tab:hover { color: #f4f4f5; background: #20202b; }
-    .sub-tab.active {
-      color: #f5f3ff;
-      background: linear-gradient(135deg, rgba(139, 92, 246, 0.35), rgba(56, 189, 248, 0.22));
-      border-color: rgba(139, 92, 246, 0.6);
-    }
-    .btn:focus-visible, .sub-tab:focus-visible, .cmp-chip:focus-visible, .stat-row-btn:focus-visible, .chip-arrow:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+    .btn:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
       outline: 2px solid #8b5cf6;
       outline-offset: 1px;
     }
@@ -7073,170 +3606,6 @@
     .kfr-details > summary::before { content: '▸ '; color: #8b5cf6; }
     .kfr-details[open] > summary::before { content: '▾ '; }
     .kfr-details-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-    .preview-sticky { align-self: flex-start; }
-    .drawer:not(.in-popout) .export-split > :last-child { order: -1; }
-    .drawer:not(.in-popout) .preview-sticky { align-self: stretch; }
-    .drawer .preview-canvas.is-tall { max-height: none; }
-    .drawer:not(.in-popout) .preview-canvas { width: auto; max-width: 100%; max-height: 44vh; margin: 0 auto; }
-    @media (min-width: 721px) {
-      .preview-sticky { position: sticky; top: 8px; }
-    }
-    .hex-readout { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: #a1a1aa; }
-    .swatch-row { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-    .swatch-btn {
-      width: 22px;
-      height: 22px;
-      border-radius: 6px;
-      border: 1.5px solid rgba(255, 255, 255, 0.25);
-      cursor: pointer;
-      padding: 0;
-    }
-    .swatch-btn:hover { transform: scale(1.08); }
-    .chip-idx { font-size: 9px; font-weight: 800; color: #8b5cf6; margin-right: 1px; }
-    .chip-arrow:disabled { opacity: 0.28; cursor: default; }
-    .empty-state { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 8px;
-    }
-    .kpi-card {
-      background: linear-gradient(145deg, #1b1b26, #16161f);
-      border: 1px solid #2d2d3d;
-      border-radius: 10px;
-      padding: 10px;
-      text-align: center;
-      transition: border-color 0.15s ease, transform 0.15s ease;
-    }
-    .kpi-card:hover { border-color: rgba(139, 92, 246, 0.55); transform: translateY(-1px); }
-    .kpi-val { font-size: 17px; font-weight: 800; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .kpi-lbl { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #a1a1aa; margin-top: 2px; }
-    .stat-row { display: flex; flex-direction: column; gap: 3px; }
-    .stat-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; }
-    .stat-num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; color: #d4d4d8; }
-    .stat-bar-track { height: 7px; border-radius: 999px; background: #232330; overflow: hidden; }
-    .stat-bar-fill { height: 100%; border-radius: 999px; background: #8b5cf6; transition: width 0.25s ease; }
-    .stat-bar-fill.tier-s { background: linear-gradient(90deg, #f59e0b, #fde047); }
-    .stat-bar-fill.tier-a { background: linear-gradient(90deg, #8b5cf6, #c4b5fd); }
-    .stat-bar-fill.tier-b { background: linear-gradient(90deg, #0ea5e9, #7dd3fc); }
-    .stat-bar-fill.tier-c { background: linear-gradient(90deg, #10b981, #6ee7b7); }
-    .stat-bar-fill.tier-d { background: linear-gradient(90deg, #64748b, #94a3b8); }
-    .stat-bar-fill.tag-fill { background: linear-gradient(90deg, #38bdf8, #8b5cf6); }
-    .tier-pill {
-      display: inline-block;
-      padding: 1px 6px;
-      border-radius: 999px;
-      font-size: 9.5px;
-      font-weight: 800;
-      letter-spacing: 0.03em;
-      background: #272735;
-      color: #f4f4f5;
-    }
-    .tier-pill.tier-s { background: rgba(250, 204, 21, 0.22); color: #fde047; border: 1px solid rgba(250, 204, 21, 0.45); }
-    .tier-pill.tier-a { background: rgba(139, 92, 246, 0.22); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.45); }
-    .tier-pill.tier-b { background: rgba(14, 165, 233, 0.22); color: #7dd3fc; border: 1px solid rgba(14, 165, 233, 0.45); }
-    .tier-pill.tier-c { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.45); }
-    .tier-pill.tier-d { background: rgba(100, 116, 139, 0.25); color: #cbd5e1; border: 1px solid rgba(100, 116, 139, 0.45); }
-    .delta-pill {
-      display: inline-flex;
-      align-items: center;
-      padding: 1px 5px;
-      border-radius: 999px;
-      font-size: 9px;
-      font-weight: 800;
-      letter-spacing: 0.02em;
-      margin-left: 3px;
-    }
-    .delta-pill.delta-up { background: rgba(34, 197, 94, 0.2); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.45); }
-    .delta-pill.delta-down { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
-    .delta-pill.delta-flat { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); }
-    .stat-row-btn {
-      background: transparent;
-      border: 1px solid transparent;
-      border-radius: 8px;
-      padding: 4px 5px;
-      margin: 0 -5px;
-      width: calc(100% + 10px);
-      text-align: left;
-      color: inherit;
-      cursor: pointer;
-      transition: background 120ms ease, border-color 120ms ease;
-    }
-    .stat-row-btn:hover { background: rgba(139, 92, 246, 0.1); border-color: rgba(139, 92, 246, 0.25); }
-    .stat-row-btn.active { background: rgba(139, 92, 246, 0.16); border-color: rgba(139, 92, 246, 0.45); }
-    .best-gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
-    .best-tile {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      background: #14141f;
-      border: 1px solid #2b2b3d;
-      border-radius: 8px;
-      padding: 4px;
-      font-size: 10px;
-    }
-    .best-thumb { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 6px; background: #1e1e2b; }
-    .cmp-picker { display: flex; flex-wrap: wrap; gap: 5px; max-height: 112px; overflow-y: auto; }
-    .cmp-chip {
-      background: #1d1d29;
-      color: #d4d4d8;
-      border: 1px solid #323244;
-      border-radius: 999px;
-      padding: 3px 9px;
-      font-size: 10.5px;
-      cursor: pointer;
-      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-    }
-    .cmp-chip:hover { border-color: #8b5cf6; color: #f8fafc; }
-    .cmp-chip.active { background: rgba(139, 92, 246, 0.28); border-color: #a78bfa; color: #f5f3ff; font-weight: 700; }
-    .cmp-grid { display: grid; gap: 8px; }
-    .cmp-tile { min-width: 0; }
-    .cmp-tile.cmp-empty { min-height: 72px; background: transparent; border-style: dashed; }
-    .cmp-hdr {
-      background: #191924;
-      border: 1px solid #2b2b3b;
-      border-radius: 8px;
-      padding: 6px 8px;
-      font-size: 11px;
-    }
-    .cmp-tile {
-      background: #171720;
-      border: 1px solid #292938;
-      border-radius: 8px;
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-    }
-    .cmp-thumb { width: 100%; aspect-ratio: 4 / 5; object-fit: cover; display: block; background: #101016; }
-    .cmp-empty { display: flex; align-items: center; justify-content: center; font-size: 10px; color: #71717a; }
-    .cmp-info { padding: 6px; display: flex; flex-direction: column; gap: 2px; font-size: 10.5px; }
-    .order-chips { display: flex; flex-wrap: wrap; gap: 4px; }
-    .order-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      background: #1c1c26;
-      border: 1px solid #303040;
-      border-radius: 999px;
-      padding: 2px 5px;
-      font-size: 10.5px;
-      color: #f4f4f5;
-      cursor: grab;
-      user-select: none;
-      touch-action: none;
-    }
-    .order-chip.is-dragging { cursor: grabbing; position: relative; z-index: 2; border-color: #a78bfa; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); }
-    .chip-arrow {
-      background: transparent;
-      border: none;
-      color: #a78bfa;
-      cursor: pointer;
-      padding: 0 2px;
-      font-size: 11px;
-      line-height: 1;
-    }
-    .chip-arrow:disabled { opacity: 0.25; cursor: default; }
-    .chip-arrow:not(:disabled):hover { color: #fde047; }
     .folder-name { font-weight: 700; color: #c4b5fd; overflow-wrap: anywhere; }
 
     /* Separate window: bigger controls, and two columns when there is room */
@@ -7251,28 +3620,18 @@
     .in-popout .member-card strong { font-size: 15px; }
     .in-popout .btn { font-size: 13px; padding: 7px 13px; }
     .in-popout .btn.sm { font-size: 12px; padding: 5px 9px; }
-    .in-popout .tier-btn.btn.sm { min-width: 32px; padding: 5px 8px; }
-    .in-popout .score-row .btn.sm { min-width: 0; padding: 5px 2px; }
-    .in-popout .tag-pill { font-size: 12px; padding: 4px 10px; }
     .in-popout input[type="text"], .in-popout input[type="number"], .in-popout select { font-size: 13px; padding: 7px 9px; }
-    .in-popout input[type="text"].tag-input { width: 90px; font-size: 12px; padding: 4px 8px; }
     .in-popout input[type="checkbox"] { width: 16px; height: 16px; }
     .in-popout label.field, .in-popout .muted { font-size: 12px; }
     .in-popout .thumb-box { width: 108px; height: 136px; }
     .in-popout .stage-item { flex-basis: 156px; }
     .in-popout .stage-item img { width: 146px; height: 84px; }
-    .in-popout .library-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
     .in-popout .status-log { max-height: 56px; padding: 8px 16px; font-size: 11.5px; }
-    .in-popout .preview-canvas { width: auto; max-width: min(100%, 780px); max-height: max(420px, calc(100vh - 260px)); }
     .popout-size-btn { display: none; }
     .in-popout .popout-size-btn { display: inline-flex; }
-    .burst-layout, .rate-layout, .crop-layout { display: flex; flex-direction: column; gap: 10px; }
-    .rate-photo-col, .rate-ctrl-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .burst-layout { display: flex; flex-direction: column; gap: 10px; }
     .grid-meta-3 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .grid-meta-3 > :last-child { grid-column: 1 / -1; }
-    .filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .sessions-grid { display: flex; flex-direction: column; gap: 8px; }
-    .crop-canvas { max-width: 100%; height: auto; }
     @media (min-width: 720px) {
       .in-popout .split {
         display: grid;
@@ -7280,7 +3639,6 @@
         align-items: start;
       }
       .in-popout .split.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-      .in-popout .split.export-split { grid-template-columns: minmax(320px, 440px) minmax(0, 1fr); }
       .in-popout .split-col.sticky { position: sticky; top: 0; }
       .in-popout .staging-strip { flex-wrap: wrap; overflow-x: hidden; max-height: 290px; overflow-y: auto; overscroll-behavior: contain; }
       /* First tab (Session): two independent scroll panels instead of scrolling both at once */
@@ -7288,20 +3646,6 @@
       .in-popout .body:has(> .session-split:first-child) > .split.session-split { flex: 1; min-height: 0; align-items: stretch; }
       .in-popout .body:has(> .session-split:first-child) > .split.session-split > .split-col { position: static; min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; scrollbar-width: thin; }
       .in-popout .body:has(> .session-split:first-child) > .split.session-split .staging-strip { max-height: none; overflow-y: visible; overscroll-behavior: auto; }
-      .in-popout .rate-layout {
-        display: grid;
-        grid-template-columns: minmax(280px, 5fr) minmax(300px, 6fr);
-        gap: 18px;
-        align-items: start;
-      }
-      .in-popout .rate-photo { height: 64vh; max-height: 68vh; object-fit: contain; width: 100%; }
-      .in-popout .crop-layout {
-        display: grid;
-        grid-template-columns: minmax(0, auto) minmax(220px, 1fr);
-        gap: 18px;
-        align-items: center;
-        width: 100%;
-      }
       .in-popout .burst-layout {
         display: grid;
         grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
@@ -7309,23 +3653,16 @@
         align-items: start;
       }
       .in-popout .burst-big { max-height: 56vh; }
-      .in-popout .cmp-heads { position: sticky; top: 0; z-index: 2; }
-      .in-popout .cmp-hdr { background: #1c1c26; }
-      .in-popout .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     }
     @media (min-width: 980px) {
       .in-popout .grid-meta-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .in-popout .grid-meta-3 > :last-child { grid-column: auto; }
-      .in-popout .filter-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-      .in-popout .stats-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
     }
     @media (min-width: 1100px) {
       .in-popout .member-list { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
-      .in-popout .sessions-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
     }
     @media (min-width: 1550px) {
       .in-popout .member-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-      .in-popout .sessions-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
 
     /* ---- Looks. Classic is everything above; the others restyle it through these colors ---- */
@@ -7364,11 +3701,11 @@
     }
     .drawer.look { background: var(--k-bg); color: var(--k-ink); border-left-color: var(--k-line); font-family: var(--k-text); }
     .drawer.look :is(.top-bar, .tabs) { background: var(--k-bg); border-bottom-color: var(--k-line); }
+    .drawer.look .unsent-row { border-top-color: var(--k-line); }
     .drawer.look .top-bar { border-bottom: 0; }
     .drawer.look .brand { white-space: nowrap; }
     .drawer.look .top-bar .row { flex-wrap: nowrap; }
     .drawer.look .top-bar .btn { white-space: nowrap; }
-    .drawer.look:has(.rate-card) .status-log { max-height: 26px; }
     .drawer.look :is(.brand, .kpi-val) { color: var(--k-ink); }
     .drawer.look :is(.muted, .version, .tab-btn, .sub-tab, label.field, .export-sec-label, .kpi-lbl, .hex-readout, .stat-num, .rate-progress, .cmp-empty, .log-info) { color: var(--k-sub); }
     .drawer.look :is(.tab-btn, .sub-tab):hover { color: var(--k-ink); background: transparent; }
@@ -7376,7 +3713,6 @@
     .drawer.look :is(.card, .kpi-card, .cmp-hdr, .cmp-tile, .best-tile, .library-item, .stage-item, .crop-wrap, .kfr-details, .member-card, .sub-tabs, .order-chip, .tag-dropdown-menu) {
       background: var(--k-surface); color: var(--k-ink); border-color: var(--k-line); border-radius: var(--k-radius); box-shadow: none;
     }
-    .drawer.look .tag-dropdown-menu { box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25); }
     .drawer.look :is(input[type="text"], input[type="number"], select, textarea) {
       background: var(--k-field); color: var(--k-ink); border-color: var(--k-edge); border-radius: var(--k-radius);
     }
@@ -7390,13 +3726,8 @@
     }
     .drawer.look .btn.danger { color: var(--k-err); }
     .drawer.look .btn.gold { color: var(--k-warn); }
-    .drawer.look .tag-dropdown-btn { color: var(--k-ink); background: var(--k-btn); }
-    .drawer.look .tag-dropdown-item { color: var(--k-ink); }
-    .drawer.look .tag-dropdown-item:hover { background: var(--k-btn); color: var(--k-ink); }
     .drawer.look :is(.kfr-details > summary, .chip-arrow, .chip-idx, .folder-name, .rate-score) { color: var(--k-ink); }
     .drawer.look .kfr-details > summary::before { color: var(--k-sub); }
-    .drawer.look .export-divider { background: var(--k-line); }
-    .drawer.look :is(.preview-canvas, .crop-canvas) { border-color: var(--k-line); border-radius: var(--k-radius); }
     .drawer.look :is(.thumb-box, .stage-thumb-wrap, .best-thumb, .cmp-thumb, .library-item img, .rate-photo, .burst-big) { background: var(--k-photo); color: var(--k-sub); border-color: var(--k-line); }
     .drawer.look .thumb-box { border-radius: var(--k-radius); }
     .drawer.look .stage-item.selected { border-color: var(--k-accent); }
@@ -7405,15 +3736,9 @@
     .drawer.look .log-warn { color: var(--k-warn); }
     .drawer.look :is(.log-err, .delta-pill.delta-down) { color: var(--k-err); }
     .drawer.look :is(.badge:not(.sharp, .dup), .tier-pill, .delta-pill) { background: var(--k-btn); color: var(--k-ink); border: 1px solid var(--k-edge); }
-    .drawer.look .delta-pill.delta-up { color: var(--k-ok); }
-    .drawer.look .delta-pill.delta-down { color: var(--k-err); }
     .drawer.look .banner { background: var(--k-btn); color: var(--k-ink); border-bottom-color: var(--k-line); }
     .drawer.look .banner .btn { background: var(--k-strong); color: var(--k-on-strong); }
     .drawer.look .toast-banner { background: var(--k-strong); color: var(--k-on-strong); border-color: transparent; }
-    .drawer.look .stat-bar-track { background: var(--k-photo); border-radius: var(--k-radius); }
-    .drawer.look .stat-bar-fill { background: var(--k-accent); border-radius: var(--k-radius); }
-    .drawer.look .stat-row-btn:hover { background: transparent; border-color: var(--k-edge); }
-    .drawer.look .stat-row-btn.active { background: var(--k-btn); border-color: var(--k-edge); }
     .drawer.look :is(button, input, select, textarea, summary, .stage-item):focus-visible { outline: 2px solid var(--k-ink); outline-offset: 2px; }
     .drawer.look .drop-over { outline-color: var(--k-accent); }
     .drawer.look :is(.body, .split-col, .staging-strip, .status-log, .tag-dropdown-menu, .rate-members) { scrollbar-color: var(--k-edge) transparent; }
@@ -7423,22 +3748,13 @@
     .drawer.look-lookbook .brand { font: 400 21px/1.1 "KFR Bodoni Text", ${FONT_STACK}; letter-spacing: -0.03em; }
     .drawer.look-lookbook .version { font: 500 11px ${FONT_STACK}; letter-spacing: 0; }
     .drawer.look-lookbook :is(.card, .member-card) { border-width: 1px 0 0; border-color: var(--k-ink); padding-left: 0; padding-right: 0; }
-    .drawer.look-lookbook .tag-pill { background: transparent; padding-left: 0; padding-right: 8px; }
-    .drawer.look-lookbook .tag-pill:hover { border-color: transparent; text-decoration: underline; }
-    .drawer.look-lookbook .tag-pill.selected { background: transparent; color: var(--k-ink); font-weight: 700; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
-    .drawer.look-lookbook .kpi-val { font: 400 23px/1.2 "KFR Bodoni Text", ${FONT_STACK}; }
 
     /* Photocards: a foil edge for S, silver for A */
     .drawer.look-photocard { --k-foil: conic-gradient(from 210deg at 50% 45%, #ffd1ec, #fff6c9, #c4f5e6, #bcdcff, #e3caff, #ffd1ec, #fff6c9, #c4f5e6, #bcdcff, #ffd1ec); --k-silver: linear-gradient(135deg, #f7f9fc, #c3ccd8 30%, #ffffff 50%, #b9c3d1 72%, #eef2f7); }
     .drawer.look-photocard :is(.brand, strong, .btn, .tab-btn, .tag-pill, .sub-tab, .kpi-val, .stat-head, label.field) { font-weight: 400; }
     .drawer.look-photocard .brand { font-size: 19px; }
-    .drawer.look-photocard .tag-pill { border-radius: 999px; }
     .drawer.look-photocard .thumb-box { padding: 4px; border: 0; background: #ffffff; box-shadow: 0 2px 6px rgba(48, 66, 120, 0.25); border-radius: 7px; }
     .drawer.look-photocard .thumb-box img { border-radius: 4px; }
-    .drawer.look-photocard .member-card.tier-S .thumb-box { background: var(--k-foil); }
-    .drawer.look-photocard .member-card.tier-A .thumb-box { background: var(--k-silver); }
-    .drawer.look-photocard .tier-btn-S.active { background: var(--k-foil); color: #23345f; outline: 2px solid var(--k-accent); }
-    .drawer.look-photocard .tier-btn-A.active { background: var(--k-silver); color: #23345f; outline: 2px solid var(--k-accent); }
 
     /* Music show: condensed italics and slanted keys */
     .drawer.look-musicshow .brand { font: italic 900 23px/1.1 var(--k-display); }
@@ -7448,96 +3764,12 @@
     .drawer.look-musicshow .btn { font-size: 15px; }
     .drawer.look-musicshow :is(.btn.sm, .tag-pill, .cmp-chip) { font-size: 14px; }
     .drawer.look-musicshow :is(.brand, .kpi-val, .member-card strong) { letter-spacing: 0; }
-    .drawer.look-musicshow .kpi-val { font: italic 900 26px/1.1 var(--k-display); color: #ffe14a; }
     .drawer.look-musicshow .member-card strong { font: 700 18px/1.2 var(--k-display); }
-    .drawer.look-musicshow :is(.tag-pill.selected, .cmp-chip.active) { background: #ffffff; color: #1a2ec4; }
-    .drawer.look-musicshow .tier-btn.active { background: #ffe14a; color: #141c5e; }
 
     /* Rate view in a look */
-    .drawer.look .rate-card { background: transparent; border: 0; padding: 0; gap: 12px; }
-    .rate-members { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(76px, 120px); gap: 8px; margin: -4px; padding: 4px; overflow-x: auto; scrollbar-width: thin; }
-    .rate-thumb { min-width: 0; padding: 0; border: 0; cursor: pointer; background: var(--k-btn); color: var(--k-ink); font: 600 12px/1.3 var(--k-text); text-align: left; }
-    .rate-thumb-label { display: flex; justify-content: space-between; gap: 4px; padding: 3px 5px 4px; }
-    .rate-thumb-label > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-    .rate-crop { display: block; position: relative; overflow: hidden; width: 100%; padding: 0; border: 0; background: var(--k-photo); color: var(--k-sub); font: 500 12px var(--k-text); }
-    .rate-crop img { position: absolute; display: block; max-width: none; }
-    .rate-crop .rate-empty { position: absolute; inset: 0; }
-    .rate-stage { position: relative; }
-    .rate-stage .rate-crop { cursor: zoom-in; aspect-ratio: var(--shape); }
-    .rate-stage .rate-crop.is-full { cursor: zoom-out; }
-    .rate-stage-score:empty { display: none; }
-    .drawer.look .rate-ctrl-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-    .rate-scores, .rate-tiers { display: grid; gap: 5px; }
-    .rate-scores { grid-template-columns: repeat(10, minmax(0, 1fr)); }
-    .rate-tiers { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-    .drawer.look :is(.rate-scores, .rate-tiers) .btn { min-width: 0; height: 40px; padding: 0; font-size: 16px; }
-    .drawer.look .rate-nav .btn { height: 38px; padding: 0 9px; font-size: 13px; }
-    .drawer.look .rate-nav .primary { flex: 1; }
-    .drawer.look .rate-note { height: 40px; }
-
-    .look-lookbook .rate-stage-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 78px; gap: 4px; }
-    .look-lookbook .rate-side { position: relative; }
-    .look-lookbook .rate-members { position: absolute; inset: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; overflow: hidden auto; }
-    .look-lookbook .rate-thumb { flex: 0 0 auto; background: transparent; }
-    .look-lookbook .rate-thumb.active .rate-crop { box-shadow: 0 3px 0 var(--k-accent); }
-    .look-lookbook .rate-thumb-label { padding: 4px 0 2px; }
-    .look-lookbook .rate-stage-name { display: block; margin-top: 8px; font: 400 36px/1.1 var(--k-display); letter-spacing: -0.02em; }
-    .look-lookbook .rate-stage-score { font: 400 84px/0.9 var(--k-display); letter-spacing: -0.04em; color: var(--k-accent); }
-    .look-lookbook .rate-headline { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; }
-    .look-lookbook .rate-headline .rate-tiers { flex: 1; max-width: 290px; gap: 2px; margin-left: auto; }
-    .drawer.look-lookbook .rate-tiers .btn { background: transparent; font: 400 20px/1 "KFR Bodoni Text", ${FONT_STACK}; }
-    .drawer.look-lookbook .rate-tiers .btn.active { background: var(--k-strong); color: var(--k-on-strong); }
-    .look-lookbook .rate-scores { gap: 0; border-top: 1px solid var(--k-ink); }
-    .drawer.look-lookbook .rate-scores .btn:not(.active) { background: transparent; }
-    .drawer.look-lookbook .rate-note { border-width: 0 0 1px; padding-left: 0; }
-
-    .look-photocard .rate-members { gap: 9px; }
-    .look-photocard .rate-thumb { padding: 5px; border-radius: 11px; background: #ffffff; color: #23345f; font-weight: 400; }
-    .look-photocard .rate-thumb.tier-S { background: var(--k-foil); }
-    .look-photocard .rate-thumb.tier-A { background: var(--k-silver); }
-    .look-photocard .rate-thumb.active { outline: 3px solid var(--k-accent); }
-    .look-photocard .rate-thumb .rate-crop { border-radius: 7px; }
-    .look-photocard .rate-thumb-label { padding: 3px 1px 0; }
-    .look-photocard .rate-stage {
-      margin: 16px auto 8px; padding: 11px 11px 0; border-radius: 17px; background: #ffffff; color: #23345f; transform: rotate(-1.5deg);
-      box-shadow: 0 12px 24px rgba(20, 30, 70, 0.28);
-    }
-    .look-photocard .rate-stage.tier-S { background: var(--k-foil); }
-    .look-photocard .rate-stage.tier-A { background: var(--k-silver); }
-    .look-photocard .rate-stage .rate-crop { border-radius: 10px; }
-    .look-photocard .rate-stage-name { display: block; text-align: center; font: 400 46px/52px var(--k-display); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .look-photocard .rate-stage-score { position: absolute; right: -16px; top: -16px; width: 96px; height: 96px; transform: rotate(9deg); font: 400 31px/84px var(--k-text); text-align: center; color: #ffffff; pointer-events: none; }
-    .look-photocard .rate-stage-score svg { position: absolute; inset: 0; z-index: -1; overflow: visible; }
-    .drawer.look-photocard .rate-note { font: 400 23px/1 var(--k-display); }
-
-    .look-musicshow .rate-stage { margin: -12px -12px 0; }
-    .look-musicshow .rate-stage .rate-crop { clip-path: polygon(0 0, 100% 0, 100% 93%, 0 100%); }
-    .look-musicshow .rate-stage::after { content: ''; position: absolute; left: 0; right: 0; top: 0; aspect-ratio: var(--shape); background: var(--k-accent); clip-path: polygon(0 98%, 100% 91%, 100% 93%, 0 100%); pointer-events: none; }
-    .look-musicshow .rate-headline { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-top: -8px; padding: 0 14px; position: relative; z-index: 1; pointer-events: none; min-height: 74px; }
-    .look-musicshow .rate-stage-name { font: italic 900 44px/1 var(--k-display); min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-right: 4px; }
-    .look-musicshow .rate-stage-score { font: italic 900 92px/0.8 var(--k-display); letter-spacing: -0.03em; color: #ffe14a; padding-right: 6px; }
-    .look-musicshow .rate-scores { align-items: end; height: 66px; padding: 0 5px; }
-    .drawer.look-musicshow .rate-scores .btn { height: calc(28px + var(--n) * 3.8px); transform: skewX(-9deg); font-size: 18px; background: var(--k-btn); color: var(--k-ink); }
-    .drawer.look-musicshow .rate-scores .btn.on { background: var(--k-accent); color: var(--k-on-accent); }
-    .look-musicshow .rate-tiers { padding: 0 5px; }
-    .drawer.look-musicshow .rate-tiers .btn { transform: skewX(-9deg); font: italic 900 20px/1 var(--k-display); }
-    .drawer.look-musicshow .rate-tiers .btn.active { background: #ffe14a; color: #141c5e; }
-    .drawer.look-musicshow .rate-nav .primary { font: italic 900 19px/1 var(--k-display); }
-    .look-musicshow .rate-thumb { font: 700 15px/1.2 var(--k-display); }
-    .look-musicshow .rate-thumb.active { background: #ffffff; color: #1a2ec4; }
 
     /* The big photo is as wide as its height limit allows */
-    .rate-stage { --tall: 42vh; }
-    .look-photocard .rate-stage { width: min(82%, calc(var(--tall) * 0.7 + 22px)); }
-    .look-musicshow .rate-stage { width: auto; }
-    @media (min-width: 721px) {
-      .in-popout.look .rate-layout { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 28px; }
-      .in-popout.look .rate-stage { --tall: calc(100vh - 330px); }
-      .in-popout.look-photocard .rate-stage { --tall: calc(100vh - 430px); }
-      .in-popout.look-lookbook .rate-stage-wrap { width: min(100%, calc((100vh - 230px) * 0.8 + 82px)); }
-      .in-popout.look-musicshow .rate-stage { margin: 0; width: min(100%, calc(100vh - 290px)); }
-      .in-popout.look-musicshow .rate-headline { margin-left: 0; }
-    }
+    /* __KFR_APP_CSS__ The app's build puts app/style.css here. */
   `;
   shadow.appendChild(styleEl);
 
@@ -7578,20 +3810,15 @@
   drawer.appendChild(topBar);
 
   const tabBar = el('div', 'tabs');
-  const tabDefs = [
-    ['session', 'Session'],
-    ['sessions', 'History'],
-    ['members', 'Members'],
-    ['library', 'Library'],
-    ['export', 'Export'],
-    ['settings', 'Settings'],
-  ];
+  const tabDefs = IN_APP
+    ? [['session', 'Session'], ['sessions', 'History'], ['members', 'Members'], ['library', 'Library'], ['export', 'Export'], ['settings', 'Settings']]
+    : [['session', 'Session'], ['unsent', 'To send'], ['members', 'Members'], ['settings', 'Settings']];
   const tabButtons = {};
   for (const [id, label] of tabDefs) {
     const b = el('button', 'tab-btn', label);
     b.type = 'button';
     b.addEventListener('click', () => {
-      openTagDropdownId = '';
+      if (IN_APP) openTagDropdownId = '';
       activeTab = id;
       renderActiveTab();
     });
@@ -7654,16 +3881,6 @@
     if (level === 'ok' || level === 'warn' || level === 'err') showDrawerToast(message, level);
   }
 
-  addListener(drawer, 'click', (e) => {
-    if (!openTagDropdownId) return;
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    const inside = path.some((n) => n && n.classList && n.classList.contains('tag-dropdown'));
-    if (!inside) {
-      openTagDropdownId = '';
-      renderActiveTab();
-    }
-  });
-
   function renderPageBar() {
     if (IN_APP) {
       renderArrivalBar();
@@ -7679,7 +3896,7 @@
   }
 
   // Rebuilding a tab empties it, so put the scroll position back afterwards. Some content
-  // (library, cropper) arrives a moment later, so hold the position until it settles or the
+  // (photos, the app's cropper) arrives a moment later, so hold the position until it settles or the
   // person scrolls.
   const SCROLL_HOLD_MS = 1000;
   let scrollTarget = null;
@@ -7828,8 +4045,6 @@
   let popoutWindow = null;
   let popoutSyncTimer = null;
   let popoutDocking = false;
-  let openTagDropdownId = '';
-  let libraryStatusFilter = 'all'; // 'all' | 'library' | 'member' | 'staging'
 
   function isPopoutOpen() {
     try {
@@ -8125,237 +4340,11 @@
 
   let renderToken = 0;
 
-  // --- Cropper Component ---
-  let activeCropRedraw = null;
-
-  function handleCropKeys(event) {
-    if (!drawerOpen || activeTab !== 'session' || !cropMemberId || !session) return false;
-    const member = session.members[cropMemberId];
-    if (!member || !member.frameId) return false;
-    const key = event.key;
-    const step = event.shiftKey ? 0.05 : 0.01;
-    const c = normalizeCrop(member.crop);
-    let next = null;
-    if (key === 'ArrowLeft') { next = normalizeCrop({ ...c, fx: c.fx - step }); }
-    else if (key === 'ArrowRight') { next = normalizeCrop({ ...c, fx: c.fx + step }); }
-    else if (key === 'ArrowUp') { next = normalizeCrop({ ...c, fy: c.fy - step }); }
-    else if (key === 'ArrowDown') { next = normalizeCrop({ ...c, fy: c.fy + step }); }
-    else if (key === '+' || key === '=') { next = normalizeCrop({ ...c, zoom: c.zoom + 0.1 }); }
-    else if (key === '-' || key === '_') { next = normalizeCrop({ ...c, zoom: c.zoom - 0.1 }); }
-    else if (key === '0') { next = { fx: 0.5, fy: 0.35, zoom: 1 }; }
-    else if (key === 'Enter') {
-      event.preventDefault();
-      event.stopPropagation();
-      const withPhotos = session.order.filter((id) => session.members[id] && session.members[id].frameId);
-      const curIdx = withPhotos.indexOf(cropMemberId);
-      const nextId = curIdx >= 0 && curIdx + 1 < withPhotos.length ? withPhotos[curIdx + 1] : '';
-      cropMemberId = nextId;
-      activeCropRedraw = null;
-      renderActiveTab();
-      return true;
-    }
-    if (!next) return false;
-    pushUndoOnce(`crop:${cropMemberId}`, `crop ${member.name}`);
-    member.crop = next;
-    event.preventDefault();
-    event.stopPropagation();
-    if (typeof activeCropRedraw === 'function') activeCropRedraw();
-    scheduleSave();
-    return true;
-  }
-
-  async function renderCropper(container, member, token) {
-    const memberId = cropMemberId;
-    let frame;
-    try {
-      frame = await SessionStore.getFrame(member.frameId);
-    } catch (err) {
-      if (token !== renderToken) return;
-      container.appendChild(el('div', 'muted', `Could not load frame: ${err.message}`));
-      return;
-    }
-    if (token !== renderToken) return;
-    if (!frame || !(frame.blob instanceof Blob)) {
-      container.appendChild(el('div', 'muted', 'Frame image missing from IndexedDB.'));
-      return;
-    }
-    let img;
-    try {
-      img = await loadImageFromBlob(frame.blob);
-    } catch (err) {
-      if (token !== renderToken) return;
-      container.appendChild(el('div', 'muted', `Could not decode frame image: ${err.message}`));
-      return;
-    }
-    if (token !== renderToken || !session) return;
-    const aspect = memberPhotoAspect(session, settings, memberId);
-
-    const previewW = isPopoutOpen() ? Math.round(Math.min(540, 620 * aspect)) : 280;
-    const previewH = Math.round(previewW / aspect);
-
-    const wrap = el('div', 'crop-wrap');
-    const hdr = el('div', 'row-between');
-    hdr.style.width = '100%';
-    hdr.appendChild(el('strong', '', `Crop: ${member.name}`));
-    const doneBtn = el('button', 'btn sm primary', 'Done');
-    doneBtn.type = 'button';
-    doneBtn.addEventListener('click', () => {
-      cropMemberId = '';
-      activeCropRedraw = null;
-      renderActiveTab();
-    });
-    hdr.appendChild(doneBtn);
-    wrap.appendChild(hdr);
-
-    const cropLayout = el('div', 'crop-layout');
-    const canvas = document.createElement('canvas');
-    canvas.className = 'crop-canvas';
-    canvas.width = previewW;
-    canvas.height = previewH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      wrap.appendChild(el('div', 'muted', 'Canvas 2D context unavailable.'));
-      container.appendChild(wrap);
-      return;
-    }
-    cropLayout.appendChild(canvas);
-
-    const ctrlSide = el('div', 'rate-ctrl-col');
-    const zoomLabel = el('div', 'muted', '');
-    const controls = el('div', 'row');
-    const zoomRange = document.createElement('input');
-    zoomRange.type = 'range';
-    zoomRange.min = '1';
-    zoomRange.max = '4';
-    zoomRange.step = '0.05';
-    zoomRange.value = String(normalizeCrop(member.crop).zoom);
-    zoomRange.style.width = '160px';
-
-    const resetBtn = el('button', 'btn sm', 'Reset');
-    resetBtn.type = 'button';
-    controls.appendChild(el('span', 'muted', 'Zoom'));
-    controls.appendChild(zoomRange);
-    controls.appendChild(resetBtn);
-    ctrlSide.appendChild(controls);
-    ctrlSide.appendChild(zoomLabel);
-    ctrlSide.appendChild(el('div', 'muted', 'Drag to pan · Arrows nudge (Shift fast) · +/- zoom · 0 reset · Enter next'));
-    cropLayout.appendChild(ctrlSide);
-    wrap.appendChild(cropLayout);
-
-    const undoPoint = () => pushUndoOnce(`crop:${memberId}`, `crop ${member.name}`);
-    const draw = () => {
-      const c = normalizeCrop(member.crop);
-      const imgW = img.naturalWidth || img.width;
-      const imgH = img.naturalHeight || img.height;
-      if (!imgW || !imgH) return;
-      const sr = sourceRect(imgW, imgH, aspect, c);
-      ctx.clearRect(0, 0, previewW, previewH);
-      ctx.drawImage(img, sr.sx, sr.sy, sr.sw, sr.sh, 0, 0, previewW, previewH);
-      zoomRange.value = String(c.zoom);
-      zoomLabel.textContent = `${c.zoom.toFixed(2)}× · fx ${c.fx.toFixed(2)} · fy ${c.fy.toFixed(2)}`;
-    };
-
-    const pointers = new Map();
-    let lastPinchDist = null;
-    let lastX = 0;
-    let lastY = 0;
-
-    function getPinchDist() {
-      const pts = Array.from(pointers.values());
-      if (pts.length < 2) return null;
-      return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-    }
-
-    canvas.addEventListener('pointerdown', (e) => {
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      lastX = e.clientX;
-      lastY = e.clientY;
-      lastPinchDist = pointers.size >= 2 ? getPinchDist() : null;
-      try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-    });
-    canvas.addEventListener('pointermove', (e) => {
-      if (!pointers.has(e.pointerId)) return;
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      const c = normalizeCrop(member.crop);
-
-      if (pointers.size >= 2) {
-        const dist = getPinchDist();
-        if (lastPinchDist && dist) {
-          const factor = dist / lastPinchDist;
-          undoPoint();
-          member.crop = normalizeCrop({ ...c, zoom: c.zoom * factor });
-          draw();
-          scheduleSave();
-        }
-        lastPinchDist = dist;
-        return;
-      }
-
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      const sensitivity = 0.0028 / c.zoom;
-      undoPoint();
-      member.crop = normalizeCrop({
-        fx: c.fx - dx * sensitivity,
-        fy: c.fy - dy * sensitivity,
-        zoom: c.zoom,
-      });
-      draw();
-      scheduleSave();
-    });
-    const endDrag = (e) => {
-      pointers.delete(e.pointerId);
-      if (pointers.size < 2) lastPinchDist = null;
-      if (pointers.size === 1) {
-        const remaining = Array.from(pointers.values())[0];
-        lastX = remaining.x;
-        lastY = remaining.y;
-      }
-    };
-    canvas.addEventListener('pointerup', endDrag);
-    canvas.addEventListener('pointercancel', endDrag);
-    canvas.addEventListener('lostpointercapture', endDrag);
-
-    canvas.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      const c = normalizeCrop(member.crop);
-      const delta = e.deltaY < 0 ? 0.12 : -0.12;
-      undoPoint();
-      member.crop = normalizeCrop({ ...c, zoom: c.zoom + delta });
-      draw();
-      scheduleSave();
-    }, { passive: false });
-
-    zoomRange.addEventListener('input', () => {
-      const c = normalizeCrop(member.crop);
-      undoPoint();
-      member.crop = normalizeCrop({ ...c, zoom: Number(zoomRange.value) });
-      draw();
-      scheduleSave();
-    });
-
-    resetBtn.addEventListener('click', () => {
-      undoPoint();
-      member.crop = { fx: 0.5, fy: 0.35, zoom: 1 };
-      draw();
-      scheduleSave();
-    });
-
-    activeCropRedraw = draw;
-    draw();
-    container.prepend(wrap);
-  }
-
   // --- Tab: Session ---
   function renderSessionTab(token) {
     if (!session) {
       if (IN_APP) {
-        bodyEl.appendChild(makeEmptyState('No session is open. Pick one in History.', 'Go to History', () => {
-          activeTab = 'sessions';
-          renderActiveTab();
-        }));
+        renderNoSession();
         return;
       }
       const c = el('div', 'card');
@@ -8371,19 +4360,12 @@
         return;
       }
       c.appendChild(el('strong', '', 'No Active Video'));
-      c.appendChild(el('div', 'muted', 'Navigate to a YouTube watch (/watch?v=...) or live (/live/...) page to start rating outfits.'));
+      c.appendChild(el('div', 'muted', 'Navigate to a YouTube watch (/watch?v=...) or live (/live/...) page to start capturing outfits.'));
       bodyEl.appendChild(c);
       return;
     }
 
-    // Active cropper takes focus when open (prepended so it stays above session cards)
-    if (cropMemberId && session.members[cropMemberId] && session.members[cropMemberId].frameId) {
-      renderCropper(bodyEl, session.members[cropMemberId], token);
-    }
-    if (isRating() && !cropMemberId) {
-      renderRateView(token);
-      return;
-    }
+    if (IN_APP && renderAppView(token)) return;
 
     const [sideCol, mainCol] = addSplit('session-split');
     sideCol.classList.add('sticky');
@@ -8393,26 +4375,7 @@
     const metaCard = el('div', 'card');
     const metaTop = el('div', 'row-between');
     metaTop.appendChild(el('strong', '', `Session · ${videoOf(session.videoId)}`));
-    const metaBadges = el('div', 'row');
-    const pinBtn = el('button', `btn sm ${session.pinned ? 'gold' : ''}`, session.pinned ? 'Pinned' : 'Pin');
-    pinBtn.type = 'button';
-    pinBtn.addEventListener('click', () => {
-      pushUndo(session.pinned ? 'unpin' : 'pin', session);
-      session.pinned = !session.pinned;
-      scheduleSave();
-      renderActiveTab();
-    });
-    const finBtn = el('button', `btn sm ${session.status === 'finalized' ? 'active' : ''}`, session.status === 'finalized' ? 'Finalized' : 'Finalize');
-    finBtn.type = 'button';
-    finBtn.addEventListener('click', () => {
-      pushUndo('finalize', session);
-      session.status = session.status === 'finalized' ? 'draft' : 'finalized';
-      scheduleSave();
-      renderActiveTab();
-    });
-    metaBadges.appendChild(pinBtn);
-    metaBadges.appendChild(finBtn);
-    metaTop.appendChild(metaBadges);
+    if (IN_APP) metaTop.appendChild(renderSessionBadges());
     metaCard.appendChild(metaTop);
 
     const outfitRow = el('div', 'row outfit-row');
@@ -8461,7 +4424,7 @@
     });
     const addOutfitBtn = el('button', 'btn sm', '+ New outfit');
     addOutfitBtn.type = 'button';
-    addOutfitBtn.title = 'Rate another outfit from this video, with its own photos and scores';
+    addOutfitBtn.title = 'Capture another outfit from this video, with its own photos';
     addOutfitBtn.addEventListener('click', addOutfit);
     if (videoOutfits.length > 1 || (session.meta && session.meta.outfitName)) outfitRow.appendChild(renameOutfitBtn);
     if (!IN_APP) outfitRow.appendChild(addOutfitBtn);
@@ -8513,7 +4476,7 @@
         clearChildren(groupPromptSlot);
         const promptRow = el('div', 'row');
         promptRow.style.paddingTop = '4px';
-        promptRow.appendChild(el('span', 'muted', 'Keep current photos/scores?'));
+        promptRow.appendChild(el('span', 'muted', IN_APP ? 'Keep current photos/scores?' : 'Keep the photos already here?'));
         const keepBtn = el('button', 'btn sm primary', 'Keep');
         keepBtn.type = 'button';
         const clearBtn = el('button', 'btn sm danger', 'Replace');
@@ -8530,7 +4493,7 @@
         });
         clearBtn.addEventListener('click', () => {
           pushUndo('replace group', session);
-          cropMemberId = '';
+          if (IN_APP) closeCropper();
           session.groupId = nextId;
           delete detectedConfidence.groupId;
           if (!session.meta.manualFields.includes('groupId')) session.meta.manualFields.push('groupId');
@@ -8730,32 +4693,11 @@
 
     // Quick controls: display mode, sort, add member
     const orderedMembers = session.order.map((id) => ({ id, ...session.members[id] })).filter((m) => m.name !== undefined);
-    const stats = computeSessionRatings(orderedMembers);
     const toolBar = el('div', 'row-between');
-    toolBar.appendChild(
-      el('div', 'muted', stats.average !== null ? `Avg ${stats.average.toFixed(1)} · MVP: ${stats.mvpNames.join(', ')}` : 'No scores yet')
-    );
+    const photoCount = orderedMembers.filter((m) => m.frameId).length;
+    toolBar.appendChild(el('div', 'muted', IN_APP ? ratingSummary(orderedMembers) : `${photoCount} of ${orderedMembers.length} have a photo`));
     const modeRow = el('div', 'row');
-    const rateBtn = el('button', 'btn sm primary', 'Rate');
-    rateBtn.type = 'button';
-    rateBtn.title = 'Rate one member at a time from the keyboard (Alt+Shift+R)';
-    rateBtn.addEventListener('click', () => openRate());
-    modeRow.appendChild(rateBtn);
-    const modeBtn = el('button', 'btn sm', settings.ratingMode === 'score' ? 'Mode: Score' : 'Mode: Tier');
-    modeBtn.type = 'button';
-    modeBtn.addEventListener('click', () => {
-      settings.ratingMode = settings.ratingMode === 'score' ? 'tier' : 'score';
-      RosterStore.saveSettings(settings);
-      renderActiveTab();
-    });
-    const sortBtn = el('button', 'btn sm', 'Sort Score');
-    sortBtn.type = 'button';
-    sortBtn.addEventListener('click', () => {
-      pushUndo('sort by score', session);
-      session.order.sort((a, b) => compareFits(session.members[a] || {}, session.members[b] || {}));
-      scheduleSave();
-      renderActiveTab();
-    });
+    if (IN_APP) modeRow.append(...makeRatingButtons());
     const rosterSortBtn = el('button', 'btn sm', 'Roster Order');
     rosterSortBtn.type = 'button';
     rosterSortBtn.addEventListener('click', () => {
@@ -8773,35 +4715,10 @@
       scheduleSave();
       renderActiveTab();
     });
-    modeRow.appendChild(modeBtn);
-    modeRow.appendChild(sortBtn);
     modeRow.appendChild(rosterSortBtn);
     toolBar.appendChild(modeRow);
     mainCol.appendChild(toolBar);
-    const activeMembers = activeSessionMembers(session);
-    const photoCount = activeMembers.filter((m) => m.frameId).length;
-    const { ratedCount, average: sessAvg } = computeSessionRatings(activeMembers);
-    if (activeMembers.length > 0) {
-      const progCard = el('div', 'card session-progress');
-      const progTop = el('div', 'row-between');
-      const statsText = `${photoCount}/${activeMembers.length} photos · ${ratedCount}/${activeMembers.length} rated${sessAvg !== null ? ` · Avg ${sessAvg.toFixed(1)}` : ''}`;
-      progTop.appendChild(el('span', 'muted', statsText));
-      const firstUnratedId = session.order.find((id) => session.members[id] && normalizeScore(session.members[id].score) === null);
-      if (firstUnratedId) {
-        const nextBtn = el('button', 'btn sm primary', 'Next unrated →');
-        nextBtn.type = 'button';
-        nextBtn.addEventListener('click', () => openRate(firstUnratedId));
-        progTop.appendChild(nextBtn);
-      }
-      const track = el('div', 'stat-bar-track');
-      const fill = el('div', 'stat-bar-fill');
-      const pct = Math.round((ratedCount / activeMembers.length) * 100);
-      fill.style.width = `${ratedCount > 0 ? Math.max(4, pct) : 0}%`;
-      fill.style.background = pct === 100 ? 'var(--k-ok, linear-gradient(90deg, #22c55e, #4ade80))' : 'var(--k-accent, linear-gradient(90deg, #7c3aed, #a78bfa))';
-      track.appendChild(fill);
-      progCard.append(progTop, track);
-      mainCol.appendChild(progCard);
-    }
+    if (IN_APP) renderRatingProgress(mainCol);
     const memberList = el('div', 'member-list');
     mainCol.appendChild(memberList);
 
@@ -8810,15 +4727,15 @@
       const mid = session.order[i];
       const m = session.members[mid];
       if (!m) continue;
-      const tier = scoreToTier(m.score);
-      const card = el('div', `member-card ${tier ? `tier-${tier}` : ''}`);
+      const card = el('div', 'member-card');
+      if (IN_APP) markTier(card, m);
 
       const top = el('div', 'row');
       top.style.flexWrap = 'nowrap';
       top.style.alignItems = 'flex-start';
 
       const thumbBox = el('div', 'thumb-box', m.frameId ? '' : 'No img');
-      thumbBox.title = m.frameId ? 'Click to crop' : 'Capture a photo first';
+      thumbBox.title = m.frameId ? 'Drag to another member, or back to staging' : 'Capture a photo first';
       if (m.frameId) {
         const im = document.createElement('img');
         im.alt = m.name;
@@ -8827,10 +4744,7 @@
         }).catch(() => {});
         im.draggable = false;
         thumbBox.appendChild(im);
-        thumbBox.addEventListener('click', () => {
-          cropMemberId = m.frameId ? mid : '';
-          renderActiveTab();
-        });
+        if (IN_APP) openCropperOnClick(thumbBox, mid);
       }
       if (m.frameId) makeDraggable(thumbBox, m.frameId, mid);
       makeDropTarget(card, (d) => d.fromMember !== mid, (d) => assignFrame(d.frameId, mid));
@@ -8873,20 +4787,11 @@
         }).catch(() => {});
         nameWrap.appendChild(tsChip);
       }
-      if (m.originalFrameId) {
-        const enhBadge = el('span', 'badge', 'Enhanced');
-        enhBadge.style.fontSize = '10px';
-        nameWrap.appendChild(enhBadge);
-      }
+      if (IN_APP) addEnhancedBadge(nameWrap, m);
       nameRow.appendChild(nameWrap);
 
       const metaBtns = el('div', 'member-meta-actions');
-      metaBtns.appendChild(makeFavoriteButton(m, () => {
-        pushUndo(`favorite ${m.name}`, session);
-        m.favorite = !m.favorite;
-        scheduleSave();
-        renderActiveTab();
-      }));
+      if (IN_APP) addFavoriteButton(metaBtns, m);
       const upBtn = el('button', 'btn sm', '↑');
       upBtn.type = 'button';
       upBtn.title = 'Move member up';
@@ -8944,7 +4849,7 @@
           }
           session.order = session.order.filter((x) => x !== mid);
           delete session.members[mid];
-          if (cropMemberId === mid) cropMemberId = '';
+          if (IN_APP) closeCropper(mid);
           scheduleSave();
           renderActiveTab();
         });
@@ -8967,15 +4872,7 @@
       camBtn.addEventListener('click', () => handleCaptureToMember(mid));
       if (!IN_APP) primaryGroup.appendChild(camBtn);
 
-      if (m.frameId) {
-        const cropBtn = el('button', 'btn sm', 'Crop');
-        cropBtn.type = 'button';
-        cropBtn.addEventListener('click', () => {
-          cropMemberId = mid;
-          renderActiveTab();
-        });
-        primaryGroup.appendChild(cropBtn);
-      }
+      if (IN_APP && m.frameId) addCropButton(primaryGroup, mid);
       actionBtns.appendChild(primaryGroup);
 
       if (m.frameId) {
@@ -8986,25 +4883,7 @@
         toStgBtn.addEventListener('click', () => unassignMember(mid));
         secondaryGroup.appendChild(toStgBtn);
 
-        if (m.originalFrameId) {
-          const revOneBtn = el('button', 'btn sm', 'Revert');
-          revOneBtn.type = 'button';
-          revOneBtn.title = 'Restore original unenhanced photo for this member';
-          revOneBtn.addEventListener('click', () => {
-            armInlineConfirm(`rev-mem-${mid}`, revOneBtn, 'Revert', () => {
-              const cur = session && session.members[mid];
-              if (!cur || !cur.originalFrameId) return;
-              pushUndo(`revert ${cur.name}`, session);
-              cur.frameId = cur.originalFrameId;
-              delete cur.originalFrameId;
-              scheduleSave();
-              showDrawerToast(`Reverted ${cur.name} to original.`, 'info');
-              renderActiveTab();
-            });
-          });
-          secondaryGroup.appendChild(revOneBtn);
-        }
-
+        if (IN_APP) addRevertButton(secondaryGroup, m, mid);
         const delImgBtn = el('button', 'btn sm danger', 'Del img');
         delImgBtn.type = 'button';
         delImgBtn.title = 'Remove photo from this member card and delete it if unused';
@@ -9016,139 +4895,12 @@
       }
       info.append(nameRow, actionBtns);
 
-      // Score / Tier controls
-      const rateRow = el('div', 'row score-row');
-      const scoreInput = document.createElement('input');
-      scoreInput.type = 'number';
-      scoreInput.min = '1';
-      scoreInput.max = '10';
-      scoreInput.step = '0.5';
-      scoreInput.placeholder = '—';
-      scoreInput.value = m.score !== null && m.score !== undefined ? String(m.score) : '';
-      scoreInput.addEventListener('change', () => {
-        const next = normalizeScore(scoreInput.value);
-        if (next !== m.score) pushUndo(`score for ${m.name}`, session);
-        m.score = next;
-        scoreInput.value = m.score !== null ? String(m.score) : '';
-        scheduleSave();
-        renderActiveTab();
-      });
-      rateRow.appendChild(scoreInput);
-
-      for (const t of ['S', 'A', 'B', 'C', 'D']) {
-        const tb = el('button', `btn sm tier-btn tier-btn-${t} ${tier === t ? 'active' : ''}`, t);
-        tb.type = 'button';
-        tb.addEventListener('click', () => {
-          pushUndo(`tier for ${m.name}`, session);
-          m.score = tierToDefaultScore(t);
-          scheduleSave();
-          renderActiveTab();
-        });
-        rateRow.appendChild(tb);
-      }
-      const clrScore = el('button', 'btn sm', '×');
-      clrScore.type = 'button';
-      clrScore.title = 'Clear score';
-      clrScore.addEventListener('click', () => {
-        if (m.score === null) return;
-        pushUndo(`clear score for ${m.name}`, session);
-        m.score = null;
-        scheduleSave();
-        renderActiveTab();
-      });
-      rateRow.appendChild(clrScore);
-      info.appendChild(rateRow);
-
-      // Note input
-      const noteInp = document.createElement('input');
-      noteInp.type = 'text';
-      noteInp.placeholder = 'Short outfit note…';
-      noteInp.value = m.note || '';
-      noteInp.addEventListener('input', () => {
-        pushUndoOnce(`note:${mid}`, `note for ${m.name}`);
-        m.note = noteInp.value;
-        scheduleSave();
-      });
-      info.appendChild(noteInp);
+      if (IN_APP) addRatingControls(info, m, mid);
 
       top.appendChild(info);
       card.appendChild(top);
 
-      // Tags dropdown (compact trigger + selected pills + full multi-select menu)
-      const tagRow = el('div', 'row');
-      tagRow.style.alignItems = 'center';
-      const memberTags = Array.isArray(m.tags) ? m.tags : [];
-      const presetTags = settings.tags || DEFAULT_TAGS;
-      const allTags = [...presetTags, ...memberTags.filter((t) => !presetTags.includes(t))];
-
-      const dd = document.createElement('details');
-      dd.className = 'tag-dropdown';
-      if (openTagDropdownId === mid) dd.open = true;
-      dd.addEventListener('toggle', () => {
-        if (dd.open) openTagDropdownId = mid;
-        else if (openTagDropdownId === mid) openTagDropdownId = '';
-      });
-      const summary = el('summary', 'btn sm tag-dropdown-btn', memberTags.length > 0 ? `Tags (${memberTags.length}) ▾` : 'Tags ▾');
-      dd.appendChild(summary);
-
-      const menu = el('div', 'tag-dropdown-menu');
-      for (const tag of allTags) {
-        const active = memberTags.includes(tag);
-        const item = el('label', `tag-dropdown-item ${active ? 'selected' : ''}`);
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = active;
-        cb.addEventListener('change', () => {
-          const cur = Array.isArray(m.tags) ? [...m.tags] : [];
-          const idx = cur.indexOf(tag);
-          if (cb.checked && idx < 0) cur.push(tag);
-          else if (!cb.checked && idx >= 0) cur.splice(idx, 1);
-          pushUndo(`tag for ${m.name}`, session);
-          m.tags = cur;
-          scheduleSave();
-          openTagDropdownId = mid;
-          renderActiveTab();
-        });
-        item.append(cb, el('span', '', tag));
-        menu.appendChild(item);
-      }
-
-      const customTagInp = document.createElement('input');
-      customTagInp.type = 'text';
-      customTagInp.placeholder = '+ custom tag (Enter)';
-      customTagInp.className = 'tag-input tag-dropdown-input';
-      customTagInp.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter') return;
-        e.preventDefault();
-        const val = customTagInp.value.trim();
-        if (!val) return;
-        const matchPreset = presetTags.find((t) => t.toLowerCase() === val.toLowerCase());
-        const canonical = matchPreset || val;
-        const cur = Array.isArray(m.tags) ? [...m.tags] : [];
-        if (!cur.some((t) => t.toLowerCase() === canonical.toLowerCase())) cur.push(canonical);
-        pushUndo(`tag for ${m.name}`, session);
-        m.tags = cur;
-        scheduleSave();
-        openTagDropdownId = mid;
-        renderActiveTab();
-      });
-      menu.appendChild(customTagInp);
-      dd.appendChild(menu);
-      tagRow.appendChild(dd);
-
-      for (const sTag of memberTags) {
-        const tp = el('button', 'tag-pill selected', `${sTag} ×`);
-        tp.type = 'button';
-        tp.title = 'Remove tag';
-        tp.addEventListener('click', () => {
-          pushUndo(`tag for ${m.name}`, session);
-          m.tags = (m.tags || []).filter((t) => t !== sTag);
-          scheduleSave();
-          renderActiveTab();
-        });
-        tagRow.appendChild(tp);
-      }
-      card.appendChild(tagRow);
+      if (IN_APP) card.appendChild(renderTagRow(m, mid));
       memberList.appendChild(card);
     }
 
@@ -9313,7 +5065,7 @@
         aliasInp.type = 'text';
         aliasInp.value = (rm.aliases || []).join(', ');
         aliasInp.placeholder = 'Also spelled…';
-        aliasInp.title = 'Other spellings of this name, separated by commas. History counts them as the same person.';
+        aliasInp.title = 'Other spellings of this name, separated by commas. They count as the same person.';
         aliasInp.setAttribute('aria-label', `Other spellings of ${rm.name}`);
         aliasInp.style.flex = '1';
         aliasInp.addEventListener('change', () => {
@@ -9371,32 +5123,7 @@
     const [pickerCol, ioCol] = addSplit('even');
     pickerCol.appendChild(picker);
 
-    // Spellings in saved sessions that match nobody in the group
-    if (cur && cur.members.length) {
-      const linkCard = el('div', 'card');
-      SessionStore.listSessions().then((all) => {
-        const names = token === renderToken ? unlinkedNames(all.filter((s) => !isUntouchedSession(s)), cur) : [];
-        if (!names.length) return;
-        linkCard.appendChild(el('strong', '', 'Names to link'));
-        linkCard.appendChild(el('div', 'muted', `Your ${cur.name} sessions use these names, but nobody in the group has them. Pick who each one is, and History counts them as one person.`));
-        for (const name of names) {
-          const row = el('label', 'field', name);
-          const pick = document.createElement('select');
-          pick.appendChild(new Option('Not linked', ''));
-          cur.members.forEach((m, i) => pick.appendChild(new Option(m.name, String(i))));
-          pick.addEventListener('change', () => {
-            const member = pick.value !== '' && cur.members[Number(pick.value)];
-            if (!member || !addAlias(cur, member, name)) return;
-            RosterStore.saveRosters(rosters);
-            logStatus(`Linked "${name}" to ${member.name}.`, 'ok');
-            renderActiveTab();
-          });
-          row.appendChild(pick);
-          linkCard.appendChild(row);
-        }
-        pickerCol.appendChild(linkCard);
-      }).catch((err) => logStatus(`Could not check names: ${err.message}`, 'warn'));
-    }
+    if (IN_APP) renderNamesToLink(pickerCol, cur, token);
 
     // JSON Import/Export
     const ioCard = el('div', 'card');
@@ -9476,31 +5203,7 @@
     ioCol.appendChild(ioCard);
   }
 
-  // --- Tab: Library (every stored capture) ---
-  const LIBRARY_PAGE = 60;
-  let libraryScope = 'all'; // 'all' | 'video'
-  let libraryLimit = LIBRARY_PAGE;
-  const libraryQuery = { text: '', group: '', favorite: false };
-
-  function filterLibraryRows(rows, statusFilter, query) {
-    const words = normalizeText((query && query.text) || '').split(' ').filter(Boolean);
-    const group = (query && query.group) || '';
-    const favOnly = Boolean(query && query.favorite);
-    return rows.filter(({ details: d }) => {
-      if (statusFilter !== 'all' && d.place !== statusFilter) return false;
-      if (group && d.group !== group) return false;
-      if (favOnly && !d.favorite) return false;
-      if (words.length) {
-        const hay = normalizeText([
-          d.member, d.group, d.song, d.videoTitle, d.note,
-          Array.isArray(d.tags) ? d.tags.join(' ') : '',
-          d.videoId, d.outfitName,
-        ].join(' '));
-        if (!words.every((w) => hay.includes(w))) return false;
-      }
-      return true;
-    });
-  }
+  // --- Saving pictures as files ---
 
   async function loadCaptureRows(wanted) {
     const [frames, sessions] = await Promise.all([SessionStore.listCaptures(), SessionStore.listSessions()]);
@@ -9519,10 +5222,6 @@
         const roster = s ? getRosterById(s.groupId) : null;
         return { size: f.size, createdAt: f.createdAt, details: describeCapture(f, s, roster ? roster.name : '') };
       });
-  }
-
-  function inLibraryScope(f) {
-    return libraryScope === 'all' || videoOf(f.videoId) === videoOf(pageVideoId || activeVideoId);
   }
 
   function captureFilename(d, blob) {
@@ -9686,498 +5385,11 @@
     return new Blob([JSON.stringify(index, null, 2)], { type: 'application/json' });
   }
 
-  // --- Enhance Round-Trip (local folder / ZIP handoff to external enhancer app) ---
-  let enhancePendingPreview = null; // { matched: [{ memberId, memberName, file, oldFrameId }], unmatched: [string] }
-  let enhanceIncludeStaging = false;
-
-  function fileStem(name) {
-    return String(name || '').replace(/\.[^.]+$/, '').toLowerCase().trim();
-  }
-
   function extFromMime(mime) {
     const m = String(mime || '').toLowerCase();
     if (m.includes('png')) return 'png';
     if (m.includes('webp')) return 'webp';
     return 'jpg';
-  }
-
-  function buildEnhanceFolderName(sess, groupName) {
-    const g = groupName || 'kpop';
-    const d = (sess && sess.meta && sess.meta.date) || new Date().toISOString().slice(0, 10);
-    return sanitizeFilename([`kfr-enhance-${g}_${d}`, outfitLabel(sess)].filter(Boolean).join('_'));
-  }
-
-  function buildEnhanceManifest(sess, groupName, items) {
-    const meta = (sess && sess.meta) || {};
-    return {
-      schema: 'kfr-enhance/1',
-      videoId: (sess && sess.videoId) || '',
-      group: groupName || '',
-      song: meta.song || '',
-      date: meta.date || '',
-      outputSubdir: 'enhanced',
-      exportedAt: new Date().toISOString(),
-      items,
-    };
-  }
-
-  function matchEnhancedFiles(files, sess, manifest) {
-    const matched = [];
-    const unmatched = [];
-    if (!sess) return { matched, unmatched };
-    const members = sess.order
-      .map((id, idx) => ({ id, idx, m: sess.members[id] }))
-      .filter((x) => x.m && x.m.name !== undefined);
-
-    const byStem = new Map();
-    const byName = new Map();
-    members.forEach(({ id, idx, m }) => {
-      const idxStr = String(idx + 1).padStart(2, '0');
-      const safeName = sanitizeFilename(m.name).toLowerCase();
-      byStem.set(`${idxStr}_${safeName}`, { memberId: id, memberName: m.name, oldFrameId: m.frameId || '' });
-      if (!byName.has(safeName)) {
-        byName.set(safeName, { memberId: id, memberName: m.name, oldFrameId: m.frameId || '' });
-      }
-    });
-
-    const manifestByStem = new Map();
-    if (manifest && Array.isArray(manifest.items)) {
-      for (const item of manifest.items) {
-        if (!item || !item.memberId || !sess.members[item.memberId]) continue;
-        if (item.file) {
-          manifestByStem.set(fileStem(item.file), {
-            memberId: item.memberId,
-            memberName: sess.members[item.memberId].name,
-            oldFrameId: sess.members[item.memberId].frameId || '',
-          });
-        }
-      }
-    }
-
-    const usedMembers = new Set();
-    for (const file of files) {
-      if (!file || !file.name) continue;
-      if (file.name.toLowerCase().endsWith('.json')) continue;
-      const isImg = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp)$/i.test(file.name);
-      if (!isImg) continue;
-      const stem = fileStem(file.name);
-      const hit = manifestByStem.get(stem) || byStem.get(stem) || byName.get(stem) || null;
-      if (hit && !usedMembers.has(hit.memberId)) {
-        usedMembers.add(hit.memberId);
-        matched.push({ ...hit, file });
-      } else {
-        unmatched.push(file.name);
-      }
-    }
-    return { matched, unmatched };
-  }
-
-  async function blobToThumbAndDims(blob) {
-    if (typeof createImageBitmap === 'function') {
-      const bmp = await createImageBitmap(blob);
-      try {
-        const width = bmp.width;
-        const height = bmp.height;
-        const scale = Math.min(1, MAX_THUMB_WIDTH / Math.max(1, width));
-        const tc = document.createElement('canvas');
-        tc.width = Math.max(1, Math.round(width * scale));
-        tc.height = Math.max(1, Math.round(height * scale));
-        tc.getContext('2d').drawImage(bmp, 0, 0, tc.width, tc.height);
-        const thumbBlob = await canvasToBlob(tc, 'image/jpeg', THUMB_QUALITY);
-        return { width, height, thumbBlob };
-      } finally {
-        bmp.close();
-      }
-    }
-    const url = makeObjectUrl(blob);
-    try {
-      const img = await new Promise((resolve, reject) => {
-        const i = new Image();
-        i.onload = () => resolve(i);
-        i.onerror = () => reject(new Error('Could not decode image'));
-        i.src = url;
-      });
-      const width = img.naturalWidth || img.width;
-      const height = img.naturalHeight || img.height;
-      const scale = Math.min(1, MAX_THUMB_WIDTH / Math.max(1, width));
-      const tc = document.createElement('canvas');
-      tc.width = Math.max(1, Math.round(width * scale));
-      tc.height = Math.max(1, Math.round(height * scale));
-      tc.getContext('2d').drawImage(img, 0, 0, tc.width, tc.height);
-      const thumbBlob = await canvasToBlob(tc, 'image/jpeg', THUMB_QUALITY);
-      return { width, height, thumbBlob };
-    } finally {
-      revokeObjectUrl(url);
-    }
-  }
-
-  async function exportEnhanceBundle(includeStaging) {
-    const sess = session;
-    if (!sess) return;
-    const r = getRosterById(sess.groupId);
-    const groupName = r ? r.name : 'kpop';
-    const folderName = buildEnhanceFolderName(sess, groupName);
-    const items = [];
-    const blobs = [];
-
-    for (let idx = 0; idx < sess.order.length; idx++) {
-      const mid = sess.order[idx];
-      const m = sess.members[mid];
-      if (!m || !m.frameId) continue;
-      const rec = await SessionStore.getFrame(m.frameId);
-      if (!rec || !(rec.blob instanceof Blob)) continue;
-      const ext = extFromMime(rec.blob.type);
-      const file = `${String(idx + 1).padStart(2, '0')}_${sanitizeFilename(m.name)}.${ext}`;
-      const t = Number.isFinite(rec.time) ? Number(rec.time.toFixed(3)) : 0;
-      const videoUrlAtTime = sess.videoId
-        ? `${watchUrl(sess.videoId)}&t=${Math.floor(t)}s`
-        : '';
-      items.push({
-        role: 'member',
-        frameId: m.frameId,
-        memberId: mid,
-        memberName: m.name,
-        file,
-        time: t,
-        timestamp: formatTime(t),
-        videoUrlAtTime,
-        crop: m.crop || null,
-        width: rec.width || 0,
-        height: rec.height || 0,
-      });
-      blobs.push({ name: file, blob: rec.blob });
-    }
-
-    if (includeStaging && Array.isArray(sess.staging)) {
-      for (let i = 0; i < sess.staging.length; i++) {
-        const st = sess.staging[i];
-        if (!st || !st.frameId) continue;
-        const rec = await SessionStore.getFrame(st.frameId);
-        if (!rec || !(rec.blob instanceof Blob)) continue;
-        const ext = extFromMime(rec.blob.type);
-        const file = `staging_${String(i + 1).padStart(2, '0')}.${ext}`;
-        const rawT = Number.isFinite(rec.time) ? rec.time : (Number.isFinite(st.time) ? st.time : 0);
-        const t = Number(rawT.toFixed(3));
-        const videoUrlAtTime = sess.videoId
-          ? `${watchUrl(sess.videoId)}&t=${Math.floor(t)}s`
-          : '';
-        items.push({
-          role: 'staging',
-          frameId: st.frameId,
-          memberId: '',
-          memberName: '',
-          file,
-          time: t,
-          timestamp: formatTime(t),
-          videoUrlAtTime,
-          width: rec.width || 0,
-          height: rec.height || 0,
-        });
-        blobs.push({ name: file, blob: rec.blob });
-      }
-    }
-
-    if (blobs.length === 0) {
-      showDrawerToast('No photos found to export for enhancement.', 'warn');
-      logStatus('No photos found to export for enhancement.', 'warn');
-      return;
-    }
-
-    const manifest = buildEnhanceManifest(sess, groupName, items);
-    const manifestBlob = new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' });
-    const folder = await openDestination();
-
-    if (folder) {
-      try {
-        for (const entry of blobs) {
-          await writeToFolder(folder, `${folderName}/${entry.name}`, entry.blob, true);
-        }
-        // Write manifest.json LAST so a watcher knows all images are finished writing
-        await writeToFolder(folder, `${folderName}/manifest.json`, manifestBlob, true);
-        showDrawerToast(`Exported ${blobs.length} photos to "${folder.name}/${folderName}".`, 'info');
-        logStatus(`Enhance export saved ${blobs.length} photos to "${folder.name}/${folderName}" (write outputs to enhanced/).`, 'ok');
-        return;
-      } catch (err) {
-        warnFolderFailed(folder, err);
-      }
-    }
-
-    // Fallback: single ZIP download
-    const allEntries = [...blobs, { name: 'manifest.json', blob: manifestBlob }];
-    const now = new Date();
-    const meta = [];
-    const parts = [];
-    for (const entry of allEntries) {
-      const bytes = new Uint8Array(await entry.blob.arrayBuffer());
-      meta.push({ name: `${folderName}/${entry.name}`, size: bytes.length, crc: crc32(bytes), date: now });
-      parts.push(bytes);
-    }
-    const { locals, directory } = buildZipHeaders(meta);
-    const zipParts = [];
-    for (let i = 0; i < parts.length; i++) {
-      zipParts.push(locals[i], parts[i]);
-    }
-    zipParts.push(directory);
-    downloadBlob(new Blob(zipParts, { type: 'application/zip' }), `${folderName}.zip`);
-    showDrawerToast(`Downloaded ${folderName}.zip (${blobs.length} photos).`, 'info');
-    logStatus(`Enhance export downloaded ${folderName}.zip (${blobs.length} photos).`, 'ok');
-  }
-
-  async function applyEnhancedMatches(matches) {
-    if (!session || !Array.isArray(matches) || matches.length === 0) return;
-    const vid = session.videoId;
-    pushUndo('apply enhanced photos', session);
-    let applied = 0;
-    for (const item of matches) {
-      const member = session.members[item.memberId];
-      if (!member) continue;
-      try {
-        const { width, height, thumbBlob } = await blobToThumbAndDims(item.file);
-        const existingId = member.originalFrameId || member.frameId;
-        const prevRec = existingId ? await SessionStore.getFrame(existingId) : null;
-        const preservedTime = prevRec && Number.isFinite(prevRec.time) ? prevRec.time : 0;
-        const newFrameId = genId('f');
-        const info = currentCaptureInfo(member.name);
-        info.enhanced = true;
-        const frameRecord = {
-          id: newFrameId,
-          videoId: vid,
-          time: preservedTime,
-          width,
-          height,
-          blob: item.file,
-          createdAt: Date.now(),
-          info,
-        };
-        await SessionStore.putFrameAndThumb(frameRecord, thumbBlob);
-        if (!session || session.videoId !== vid || !session.members[item.memberId]) continue;
-        const cur = session.members[item.memberId];
-        if (!cur.originalFrameId && cur.frameId) {
-          cur.originalFrameId = cur.frameId;
-        }
-        cur.frameId = newFrameId;
-        applied++;
-      } catch (err) {
-        logStatus(`Could not import ${item.file.name} for ${item.memberName}: ${err.message}`, 'warn');
-      }
-    }
-    enhancePendingPreview = null;
-    if (applied > 0) {
-      await saveSessionNow(false);
-      showDrawerToast(`Applied ${applied} enhanced photo${applied === 1 ? '' : 's'}.`, 'info');
-      logStatus(`Applied ${applied} enhanced photo${applied === 1 ? '' : 's'}. Originals kept for Revert.`, 'ok');
-    }
-    renderActiveTab();
-  }
-
-  function revertEnhancedOriginals() {
-    if (!session) return;
-    const revertible = session.order
-      .map((id) => session.members[id])
-      .filter((m) => m && m.originalFrameId);
-    if (revertible.length === 0) return;
-    pushUndo('revert enhanced photos', session);
-    for (const m of revertible) {
-      m.frameId = m.originalFrameId;
-      delete m.originalFrameId;
-    }
-    scheduleSave();
-    showDrawerToast(`Reverted ${revertible.length} photo${revertible.length === 1 ? '' : 's'} to original.`, 'info');
-    logStatus(`Reverted ${revertible.length} photo${revertible.length === 1 ? '' : 's'} to original captures.`, 'ok');
-    renderActiveTab();
-  }
-
-  function renderEnhanceCard() {
-    const details = document.createElement('details');
-    details.className = 'kfr-details card';
-    const revertCount = session
-      ? session.order.map((id) => session.members[id]).filter((m) => m && m.originalFrameId).length
-      : 0;
-    if (enhancePendingPreview || revertCount > 0) details.open = true;
-    details.appendChild(el('summary', '', 'Enhance Round-Trip (external app)'));
-    const body = el('div', 'kfr-details-body');
-    body.appendChild(
-      el(
-        'div',
-        'muted',
-        'Exports kfr-enhance-<group>_<date>/ (manifest.json written last). Have your enhancer write outputs into its enhanced/ subfolder with matching filenames.'
-      )
-    );
-    body.appendChild(
-      makeCheckbox('Include staging photos in export', enhanceIncludeStaging, (on) => {
-        enhanceIncludeStaging = on;
-      })
-    );
-
-    const row = el('div', 'row');
-    const expBtn = el('button', 'btn sm primary', 'Export for Enhance');
-    expBtn.type = 'button';
-    expBtn.addEventListener('click', () => {
-      expBtn.disabled = true;
-      exportEnhanceBundle(enhanceIncludeStaging)
-        .catch((err) => logStatus(`Enhance export failed: ${err.message}`, 'err'))
-        .finally(() => {
-          if (expBtn.isConnected) expBtn.disabled = false;
-        });
-    });
-    row.appendChild(expBtn);
-
-    const handlePickedFiles = async (rawFiles) => {
-      const files = Array.isArray(rawFiles) ? rawFiles : Array.from(rawFiles || []);
-      if (files.length === 0) return;
-      let manifest = null;
-      const manifestFile = files.find((f) => f.name.toLowerCase() === 'manifest.json');
-      if (manifestFile) {
-        try {
-          manifest = JSON.parse(await manifestFile.text());
-        } catch (_) { /* ignore bad manifest */ }
-      }
-      // If the user picked the parent kfr-enhance-* folder instead of enhanced/, prefer files inside enhanced/
-      const inEnhanced = files.filter((f) => {
-        const rel = String(f.webkitRelativePath || '').replace(/\\/g, '/').toLowerCase();
-        return rel.includes('/enhanced/');
-      });
-      const imgCandidates = inEnhanced.length > 0 ? inEnhanced : files;
-      enhancePendingPreview = matchEnhancedFiles(imgCandidates, session, manifest);
-      renderActiveTab();
-    };
-
-    const folderInp = document.createElement('input');
-    folderInp.type = 'file';
-    folderInp.multiple = true;
-    folderInp.setAttribute('webkitdirectory', '');
-    folderInp.style.display = 'none';
-    folderInp.addEventListener('change', () => {
-      const picked = Array.from(folderInp.files || []);
-      folderInp.value = '';
-      handlePickedFiles(picked);
-    });
-
-    const filesInp = document.createElement('input');
-    filesInp.type = 'file';
-    filesInp.multiple = true;
-    filesInp.accept = 'image/*,application/json';
-    filesInp.style.display = 'none';
-    filesInp.addEventListener('change', () => {
-      const picked = Array.from(filesInp.files || []);
-      filesInp.value = '';
-      handlePickedFiles(picked);
-    });
-
-    if (canChooseFolder()) {
-      const checkBtn = el('button', 'btn sm', 'Check enhanced/');
-      checkBtn.type = 'button';
-      checkBtn.title = 'Read enhanced/ directly from your saved export folder (Chrome/Edge)';
-      checkBtn.addEventListener('click', async () => {
-        const sess = session;
-        if (!sess) return;
-        checkBtn.disabled = true;
-        try {
-          const folder = await loadFolder();
-          if (!folder) {
-            showDrawerToast('Choose a folder first, or use Import enhanced/.', 'warn');
-            return;
-          }
-          const perm = await folder.requestPermission({ mode: 'read' });
-          if (perm !== 'granted') {
-            showDrawerToast('Folder read permission denied.', 'warn');
-            return;
-          }
-          if (!session || session.videoId !== sess.videoId) return;
-          const r = getRosterById(sess.groupId);
-          const groupName = r ? r.name : 'kpop';
-          const folderName = buildEnhanceFolderName(sess, groupName);
-          let expDir;
-          try {
-            expDir = await folder.getDirectoryHandle(folderName);
-          } catch (_) {
-            showDrawerToast(`No "${folderName}" folder found in "${folder.name}".`, 'warn');
-            return;
-          }
-          let manifest = null;
-          try {
-            const mh = await expDir.getFileHandle('manifest.json');
-            manifest = JSON.parse(await (await mh.getFile()).text());
-          } catch (_) { /* optional */ }
-          let enhDir;
-          try {
-            enhDir = await expDir.getDirectoryHandle('enhanced');
-          } catch (_) {
-            showDrawerToast(`No enhanced/ subfolder inside "${folderName}" yet.`, 'warn');
-            return;
-          }
-          const picked = [];
-          for await (const [, handle] of enhDir.entries()) {
-            if (handle.kind === 'file') picked.push(await handle.getFile());
-          }
-          if (!session || session.videoId !== sess.videoId) return;
-          enhancePendingPreview = matchEnhancedFiles(picked, sess, manifest);
-          renderActiveTab();
-        } catch (err) {
-          logStatus(`Check enhanced/ failed: ${err.message}`, 'err');
-        } finally {
-          if (checkBtn.isConnected) checkBtn.disabled = false;
-        }
-      });
-      row.appendChild(checkBtn);
-    }
-
-    const impFolderBtn = el('button', 'btn sm', 'Import enhanced/');
-    impFolderBtn.type = 'button';
-    impFolderBtn.title = 'Pick the enhanced/ folder produced by your enhancer app';
-    impFolderBtn.addEventListener('click', () => folderInp.click());
-    row.appendChild(impFolderBtn);
-
-    const impFilesBtn = el('button', 'btn sm', 'Pick images…');
-    impFilesBtn.type = 'button';
-    impFilesBtn.title = 'Pick enhanced image files (and optional manifest.json)';
-    impFilesBtn.addEventListener('click', () => filesInp.click());
-    row.appendChild(impFilesBtn);
-
-    if (revertCount > 0) {
-      const revBtn = el('button', 'btn sm danger', `Revert originals (${revertCount})`);
-      revBtn.type = 'button';
-      revBtn.addEventListener('click', () => {
-        armInlineConfirm('revert-enhanced-all', revBtn, `Revert originals (${revertCount})`, revertEnhancedOriginals);
-      });
-      row.appendChild(revBtn);
-    }
-
-    body.append(row, folderInp, filesInp);
-
-    if (enhancePendingPreview) {
-      const prev = el('div', 'card');
-      prev.style.padding = '8px';
-      const { matched, unmatched } = enhancePendingPreview;
-      prev.appendChild(el('strong', '', `Ready to apply: ${matched.length} matched${unmatched.length ? ` · ${unmatched.length} unmatched` : ''}`));
-      for (const m of matched) {
-        prev.appendChild(el('div', 'muted', `${m.memberName} ← ${m.file.name}`));
-      }
-      if (unmatched.length > 0) {
-        prev.appendChild(el('div', 'muted', `Skipped (unmatched): ${unmatched.join(', ')}`));
-      }
-      const pRow = el('div', 'row');
-      pRow.style.marginTop = '6px';
-      const applyBtn = el('button', 'btn sm primary', `Apply ${matched.length} Enhanced`);
-      applyBtn.type = 'button';
-      applyBtn.disabled = matched.length === 0;
-      applyBtn.addEventListener('click', () => {
-        applyBtn.disabled = true;
-        applyEnhancedMatches(matched).catch((err) => logStatus(`Import failed: ${err.message}`, 'err'));
-      });
-      const clrBtn = el('button', 'btn sm', 'Clear');
-      clrBtn.type = 'button';
-      clrBtn.addEventListener('click', () => {
-        enhancePendingPreview = null;
-        renderActiveTab();
-      });
-      pRow.append(applyBtn, clrBtn);
-      prev.appendChild(pRow);
-      body.appendChild(prev);
-    }
-
-    details.appendChild(body);
-    return details;
   }
 
   // Shows where files go, with buttons to change it
@@ -10342,7 +5554,7 @@
     settings.keepAllCaptures = on;
     RosterStore.saveSettings(settings);
     if (!on) {
-      logStatus('New captures follow the normal cleanup again. Captures taken while this was on stay here.', 'info');
+      logStatus('New captures follow the normal cleanup again. Captures taken while this was on stay.', 'info');
       return;
     }
     logStatus('Keeping every capture from now on.', 'ok');
@@ -10354,1754 +5566,7 @@
     });
   }
 
-  function renderLibraryTab(token) {
-    const optCard = el('div', 'card');
-    const keepLbl = el('label', 'row');
-    const keepCb = document.createElement('input');
-    keepCb.type = 'checkbox';
-    keepCb.checked = settings.keepAllCaptures;
-    keepCb.addEventListener('change', () => setKeepAllCaptures(keepCb.checked));
-    keepLbl.appendChild(keepCb);
-    keepLbl.appendChild(el('strong', '', 'Keep every capture'));
-    optCard.appendChild(keepLbl);
-    optCard.appendChild(
-      el('div', 'muted', 'New captures stay here until you delete them, even after they leave staging or you replace them. ' +
-        `Clearing ${IN_APP ? 'this site’s' : 'YouTube site'} data still removes them.`)
-    );
-    bodyEl.appendChild(optCard);
-
-    const libCard = el('div', 'card');
-    const head = el('div', 'row-between');
-    const countEl = el('strong', '', 'Captures');
-    head.appendChild(countEl);
-    const scopeBtns = el('div', 'row');
-    for (const [id, label] of [['all', 'All videos'], ['video', 'This video']]) {
-      const b = el('button', `btn sm ${libraryScope === id ? 'active' : ''}`, label);
-      b.type = 'button';
-      b.disabled = id === 'video' && !pageVideoId && !activeVideoId;
-      b.addEventListener('click', () => {
-        libraryScope = id;
-        libraryLimit = LIBRARY_PAGE;
-        renderActiveTab();
-      });
-      scopeBtns.appendChild(b);
-    }
-    head.appendChild(scopeBtns);
-    libCard.appendChild(head);
-
-    const statusBar = el('div', 'row');
-    for (const [id, label] of [['all', 'All'], ['library', 'Unused'], ['member', 'In session'], ['staging', 'In staging']]) {
-      const sb = el('button', `btn sm ${libraryStatusFilter === id ? 'active' : ''}`, label);
-      sb.type = 'button';
-      sb.addEventListener('click', () => {
-        libraryStatusFilter = id;
-        libraryLimit = LIBRARY_PAGE;
-        renderActiveTab();
-      });
-      statusBar.appendChild(sb);
-    }
-    libCard.appendChild(statusBar);
-
-    const filterRow = el('div', 'row');
-    const searchInp = document.createElement('input');
-    searchInp.type = 'text';
-    searchInp.placeholder = 'Search member, group, song, tag…';
-    searchInp.value = libraryQuery.text;
-    searchInp.style.flex = '1 1 160px';
-    searchInp.style.minWidth = '130px';
-    const groupSel = document.createElement('select');
-    groupSel.style.maxWidth = '150px';
-    groupSel.style.display = 'none';
-    groupSel.setAttribute('aria-label', 'Filter captures by group');
-    const favBtn = el('button', `btn sm fav-btn ${libraryQuery.favorite ? 'is-fav active' : ''}`, libraryQuery.favorite ? '♥ Favorites' : '♡ Favorites');
-    favBtn.type = 'button';
-    favBtn.setAttribute('aria-pressed', String(Boolean(libraryQuery.favorite)));
-    const clearBtn = el('button', 'btn sm', 'Clear');
-    clearBtn.type = 'button';
-    clearBtn.style.display = 'none';
-    filterRow.append(searchInp, groupSel, favBtn, clearBtn);
-    libCard.appendChild(filterRow);
-
-    const actRow = el('div', 'row');
-    const zipBtn = el('button', 'btn sm primary', 'Export images');
-    zipBtn.type = 'button';
-    zipBtn.disabled = true;
-    zipBtn.title = 'Full-size images, sorted the way you chose in Settings';
-    const delVideoSel = document.createElement('select');
-    delVideoSel.style.maxWidth = '220px';
-    delVideoSel.style.display = 'none';
-    delVideoSel.setAttribute('aria-label', 'Choose video to delete unused pictures from');
-    const bulkDelBtn = el('button', 'btn sm danger', 'Delete unused');
-    bulkDelBtn.type = 'button';
-    bulkDelBtn.disabled = true;
-    bulkDelBtn.title = 'Delete unlinked Library pictures (keeps photos currently used in sessions or staging)';
-    actRow.append(zipBtn, delVideoSel, bulkDelBtn);
-    libCard.appendChild(renderFolderRow(token));
-    libCard.appendChild(actRow);
-    const infoSlot = el('div', '');
-    const grid = el('div', 'library-grid');
-    const moreSlot = el('div', '');
-    libCard.append(infoSlot, grid, moreSlot);
-    bodyEl.appendChild(libCard);
-
-    loadCaptureRows(inLibraryScope).then((rows) => {
-      if (token !== renderToken) return;
-      const totalBytes = rows.reduce((n, x) => n + x.size, 0);
-      const unlinked = rows.filter((x) => x.details.place === 'library');
-      const groups = [...new Set(rows.map((x) => x.details.group).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-      if (groups.length > 1) {
-        if (libraryQuery.group && !groups.includes(libraryQuery.group)) libraryQuery.group = '';
-        groupSel.style.display = '';
-        groupSel.appendChild(new Option('All groups', ''));
-        for (const g of groups) groupSel.appendChild(new Option(g, g));
-        groupSel.value = libraryQuery.group;
-      }
-
-      const renderFiltered = () => {
-        const hasFilters = Boolean(libraryStatusFilter !== 'all' || libraryQuery.text.trim() || libraryQuery.group || libraryQuery.favorite);
-        const filteredRows = filterLibraryRows(rows, libraryStatusFilter, libraryQuery);
-        clearBtn.style.display = hasFilters ? '' : 'none';
-        const shownLabel = hasFilters
-          ? `${filteredRows.length} shown · ${rows.length} total (${formatBytes(totalBytes)})`
-          : `${rows.length} capture${rows.length === 1 ? '' : 's'} (${formatBytes(totalBytes)})`;
-        countEl.textContent = shownLabel;
-        zipBtn.disabled = filteredRows.length === 0;
-        zipBtn.textContent = hasFilters ? `Export filtered (${filteredRows.length})` : 'Export images';
-
-        clearChildren(infoSlot);
-        clearChildren(grid);
-        clearChildren(moreSlot);
-
-        if (rows.length === 0) {
-          infoSlot.appendChild(el('div', 'muted', 'No captures here yet.'));
-          return;
-        }
-        if (unlinked.length === 0) {
-          infoSlot.appendChild(el('div', 'muted', `All ${rows.length} capture${rows.length === 1 ? ' is' : 's are'} still used by saved sessions or staging. Remove them there (or delete the session in History) to unlock deleting them here.`));
-        }
-        if (filteredRows.length === 0) {
-          infoSlot.appendChild(el('div', 'muted', 'No captures match this filter.'));
-          return;
-        }
-        for (const { details: d } of filteredRows.slice(0, libraryLimit)) grid.appendChild(renderLibraryItem(d, token));
-        if (filteredRows.length > libraryLimit) {
-          const more = el('button', 'btn sm', `Show more (${filteredRows.length - libraryLimit} left)`);
-          more.type = 'button';
-          more.addEventListener('click', () => {
-            libraryLimit += LIBRARY_PAGE;
-            renderFiltered();
-          });
-          moreSlot.appendChild(more);
-        }
-      };
-
-      zipBtn.addEventListener('click', () => runSave(zipBtn, () => {
-        const scope = libraryScope === 'video' ? `-${pageVideoId || activeVideoId}` : '';
-        return savePictures(
-          async () => filterLibraryRows(await loadCaptureRows(inLibraryScope), libraryStatusFilter, libraryQuery),
-          `kpop-fit-captures${scope}-${today()}`
-        );
-      }));
-
-      searchInp.addEventListener('input', () => {
-        libraryQuery.text = searchInp.value;
-        libraryLimit = LIBRARY_PAGE;
-        renderFiltered();
-      });
-      groupSel.addEventListener('change', () => {
-        libraryQuery.group = groupSel.value;
-        libraryLimit = LIBRARY_PAGE;
-        renderFiltered();
-      });
-      favBtn.addEventListener('click', () => {
-        libraryQuery.favorite = !libraryQuery.favorite;
-        favBtn.textContent = libraryQuery.favorite ? '♥ Favorites' : '♡ Favorites';
-        favBtn.classList.toggle('is-fav', libraryQuery.favorite);
-        favBtn.classList.toggle('active', libraryQuery.favorite);
-        favBtn.setAttribute('aria-pressed', String(libraryQuery.favorite));
-        libraryLimit = LIBRARY_PAGE;
-        renderFiltered();
-      });
-      clearBtn.addEventListener('click', () => {
-        libraryQuery.text = '';
-        libraryQuery.group = '';
-        libraryQuery.favorite = false;
-        libraryStatusFilter = 'all';
-        libraryLimit = LIBRARY_PAGE;
-        renderActiveTab();
-      });
-
-      // Group unlinked captures by video so you can delete a whole video in one click
-      const byVideo = new Map();
-      for (const r of unlinked) {
-        const vid = r.details.videoId || '';
-        if (!vid) continue;
-        if (!byVideo.has(vid)) {
-          byVideo.set(vid, {
-            videoId: vid,
-            label: r.details.song || r.details.videoTitle || r.details.group || vid,
-            ids: [],
-          });
-        }
-        byVideo.get(vid).ids.push(r.details.id);
-      }
-
-      const updateBulkBtn = () => {
-        const selectedVid = libraryScope === 'video' ? videoOf(pageVideoId || activeVideoId) : delVideoSel.value;
-        const targetIds = libraryScope === 'video'
-          ? unlinked.map((x) => x.details.id)
-          : (selectedVid && byVideo.has(selectedVid) ? byVideo.get(selectedVid).ids : unlinked.map((x) => x.details.id));
-        const usedCount = selectedVid
-          ? rows.filter((x) => x.details.place !== 'library' && x.details.videoId === selectedVid).length
-          : (rows.length - unlinked.length);
-        const label = libraryScope === 'video'
-          ? `Delete from video (${targetIds.length})`
-          : (selectedVid ? `Delete video (${targetIds.length})` : `Delete all unused (${targetIds.length})`);
-        bulkDelBtn.textContent = label;
-        bulkDelBtn.disabled = targetIds.length === 0;
-        bulkDelBtn.title = usedCount > 0
-          ? `Deletes ${targetIds.length} unlinked picture${targetIds.length === 1 ? '' : 's'} (${usedCount} still in use by sessions/staging)`
-          : `Deletes ${targetIds.length} unlinked picture${targetIds.length === 1 ? '' : 's'}`;
-      };
-
-      if (libraryScope === 'all' && byVideo.size > 0) {
-        const labelCounts = new Map();
-        for (const info of byVideo.values()) labelCounts.set(info.label, (labelCounts.get(info.label) || 0) + 1);
-        delVideoSel.style.display = '';
-        delVideoSel.appendChild(new Option(`All videos (${unlinked.length})`, ''));
-        for (const info of byVideo.values()) {
-          const text = labelCounts.get(info.label) > 1 ? `${info.label} · ${info.videoId.slice(0, 6)}` : info.label;
-          delVideoSel.appendChild(new Option(`${text} (${info.ids.length})`, info.videoId));
-        }
-        delVideoSel.addEventListener('change', () => {
-          if (confirmActionKey && confirmActionKey.startsWith('bulk-del-lib-')) {
-            confirmActionKey = '';
-            confirmActionReset = null;
-            if (confirmActionTimer !== null) {
-              cancelTimer(confirmActionTimer);
-              confirmActionTimer = null;
-            }
-          }
-          updateBulkBtn();
-        });
-      } else {
-        delVideoSel.style.display = 'none';
-      }
-      updateBulkBtn();
-
-      bulkDelBtn.addEventListener('click', () => {
-        const selectedVid = libraryScope === 'video' ? videoOf(pageVideoId || activeVideoId) : delVideoSel.value;
-        const targetIds = libraryScope === 'video'
-          ? unlinked.map((x) => x.details.id)
-          : (selectedVid && byVideo.has(selectedVid) ? byVideo.get(selectedVid).ids : unlinked.map((x) => x.details.id));
-        if (targetIds.length === 0) return;
-        const confirmKey = `bulk-del-lib-${selectedVid || 'all'}`;
-        armInlineConfirm(confirmKey, bulkDelBtn, `Confirm ${targetIds.length}?`, async () => {
-          try {
-            await SessionStore.deleteFrames(targetIds);
-            revokeThumbIds(targetIds);
-            logStatus(`Deleted ${targetIds.length} picture${targetIds.length === 1 ? '' : 's'} from Library.`, 'ok');
-          } catch (err) {
-            logStatus(`Bulk delete failed: ${err.message}`, 'err');
-          }
-          renderActiveTab();
-        });
-      });
-
-      renderFiltered();
-    }).catch((err) => {
-      if (token !== renderToken) return;
-      infoSlot.appendChild(el('div', 'muted', `Could not load captures: ${err.message}`));
-    });
-  }
-
-  function renderLibraryItem(d, token) {
-    const item = el('div', 'library-item');
-    const img = document.createElement('img');
-    img.alt = d.member || 'Capture';
-    getThumbUrl(d.id).then((url) => {
-      if (token === renderToken && url) img.src = url;
-    }).catch(() => {});
-    item.appendChild(img);
-    const titleText = (d.member || (d.place === 'staging' ? 'In staging' : 'Unassigned')) + (d.favorite ? ' ♥' : '');
-    const title = el('div', '', titleText);
-    item.appendChild(title);
-    const placeLabel = d.place === 'member' ? 'In session' : d.place === 'staging' ? 'In staging' : 'Unused';
-    const sub = el('div', 'muted', [d.group, d.song, outfitLabel({ videoId: d.sessionId, meta: d }), formatTime(d.time), placeLabel].filter(Boolean).join(' · '));
-    sub.title = d.videoTitle || d.videoId;
-    item.appendChild(sub);
-
-    const acts = el('div', 'row');
-    if (d.place === 'library' && session && d.videoId === videoOf(session.videoId)) {
-      const useBtn = el('button', 'btn sm', '+ Staging');
-      useBtn.type = 'button';
-      useBtn.title = 'Put this capture back in the staging strip';
-      useBtn.addEventListener('click', () => {
-        if (!session || videoOf(session.videoId) !== d.videoId) return;
-        if (session.staging.some((x) => x.frameId === d.id)) return;
-        pushUndo('restore from Library', session);
-        session.staging.unshift({ frameId: d.id, time: d.time });
-        if (session.staging.length > settings.maxStaging) {
-          session.staging.splice(settings.maxStaging);
-          logStatus(stagingFullMessage(), 'warn');
-        }
-        scheduleSave();
-        renderActiveTab();
-      });
-      acts.appendChild(useBtn);
-    } else if (d.place !== 'library' && d.videoId) {
-      const openSessBtn = el('button', 'btn sm', 'Open');
-      openSessBtn.type = 'button';
-      openSessBtn.title = 'Open the session using this picture';
-      openSessBtn.addEventListener('click', () => openSavedSession(d.sessionId));
-      acts.appendChild(openSessBtn);
-    }
-    const del = el('button', 'btn sm danger', '×');
-    del.type = 'button';
-    del.disabled = d.place !== 'library';
-    del.title = del.disabled ? 'In use by a session. Remove it there first.' : 'Delete this capture for good';
-    del.addEventListener('click', () => {
-      armInlineConfirm(`del-cap-${d.id}`, del, 'Delete?', async () => {
-        try {
-          await SessionStore.deleteFrames([d.id]);
-          revokeThumbIds([d.id]);
-        } catch (err) {
-          logStatus(`Delete failed: ${err.message}`, 'err');
-        }
-        renderActiveTab();
-      });
-    });
-    acts.appendChild(del);
-    item.appendChild(acts);
-    return item;
-  }
-
-  // --- Tab: Sessions (find and reopen earlier ones) ---
-  const SESSION_PAGE = 30;
-  const sessionQuery = { text: '', group: '', member: '', tag: '', minScore: '', favorite: '' };
-  let sessionLimit = SESSION_PAGE;
-
-  async function openSavedSession(videoId) {
-    activeTab = 'session';
-    // Reloading the open session would throw away its Undo history
-    if (session && session.videoId === videoId) {
-      renderActiveTab();
-      return;
-    }
-    await loadVideoSession(videoId);
-    // The bar offers a way back to the video that is playing
-    if (pageVideoId && pageVideoId !== videoOf(videoId)) {
-      try {
-        pageHasSaved = await hasSavedSession(pageVideoId);
-      } catch (_) {
-        // Starting a session reports storage problems
-      }
-      renderPageBar();
-    }
-  }
-
-  async function togglePinned(videoId) {
-    if (session && session.videoId === videoId) {
-      pushUndo(session.pinned ? 'unpin' : 'pin', session);
-      session.pinned = !session.pinned;
-      scheduleSave();
-      renderActiveTab();
-      return;
-    }
-    try {
-      const stored = await SessionStore.getSession(videoId);
-      if (!stored) return;
-      const res = await SessionStore.saveSessionWithRevision({ ...stored, pinned: !stored.pinned }, stored.revision, false);
-      if (res && res.conflict) logStatus('Another tab changed that session. Try again.', 'warn');
-    } catch (err) {
-      logStatus(`Could not update pin: ${err.message}`, 'err');
-    }
-    renderActiveTab();
-  }
-
-  async function deleteSavedSession(s) {
-    const stored = (await SessionStore.getSession(s.videoId)) || s;
-    const allIds = await SessionStore.listAllFrameIds();
-    const unrelated = new Set(findOrphanFrameIds([stored], allIds));
-    const ownIds = allIds.filter((id) => !unrelated.has(id));
-    const keptIds = ownIds.filter((id) => settings.keepAllCaptures || isKeptFrameId(id));
-    const removeIds = ownIds.filter((id) => !keptIds.includes(id));
-    // Kept images stay in the Library, so copy the session's details onto them first
-    const roster = getRosterById(stored.groupId);
-    for (const id of keptIds) {
-      const frame = await SessionStore.getFrame(id);
-      if (!frame) continue;
-      const { group, song, show, date, videoTitle, member, score, tags, note, favorite, crop } =
-        describeCapture(frame, stored, roster ? roster.name : '');
-      await SessionStore.updateFrameInfo(id, { group, song, show, date, videoTitle, member, score, tags, note, favorite, crop });
-    }
-    await SessionStore.deleteSession(s.videoId);
-    await SessionStore.deleteFrames(removeIds);
-    revokeThumbIds(removeIds);
-    if (keptIds.length > 0) logStatus(`Session deleted. ${keptIds.length} image(s) kept in the Library.`, 'info');
-    const isActive = s.videoId === activeVideoId;
-    await cleanUpStorage(isActive ? '' : activeVideoId, isActive ? undefined : collectUndoFrameIds());
-    if (isActive) await loadVideoSession(pageVideoId, { skipFlush: true, latest: true });
-    else {
-      videoOutfits = videoOutfits.filter((id) => id !== s.videoId);
-      renderActiveTab();
-    }
-  }
-
-  function renderSessionItem({ session: s, matched }, token) {
-    const item = el('div', 'card session-item');
-    const roster = getRosterById(s.groupId);
-    const meta = s.meta || {};
-    const title = [[roster ? roster.name : '', meta.song].filter(Boolean).join(' · ') || meta.videoTitle || videoOf(s.videoId), outfitLabel(s)].filter(Boolean).join(' · ');
-    const head = el('div', 'row-between');
-    head.appendChild(el('strong', '', title));
-    head.appendChild(el('span', 'muted', [s.pinned ? '📌 Pinned' : '', s.status === 'finalized' ? '✓ Finalized' : ''].filter(Boolean).join(' ')));
-    item.appendChild(head);
-
-    const members = s.order.map((id) => s.members[id]).filter(Boolean);
-    const { average, mvpNames } = computeSessionRatings(members);
-    const line = [meta.date, meta.show, average === null ? 'Not rated' : `Avg ${average.toFixed(1)} · MVP ${mvpNames.join(', ')}`];
-    item.appendChild(el('div', 'muted', line.filter(Boolean).join(' · ')));
-
-    // With a member, tag or score filter, show who matched
-    const shown = (matched.length ? matched : members).filter((m) => m.frameId || matched.length).slice(0, 8);
-    if (shown.length) {
-      const strip = el('div', 'row');
-      for (const m of shown) {
-        const tile = el('div', 'session-thumb');
-        if (m.frameId) {
-          const img = document.createElement('img');
-          img.alt = m.name;
-          getThumbUrl(m.frameId).then((url) => {
-            if (token === renderToken && url) img.src = url;
-          }).catch(() => {});
-          tile.appendChild(img);
-        }
-        const score = m.score === null ? '' : ` ${formatRatingDisplay(m.score, settings.ratingMode)}`;
-        tile.appendChild(el('div', 'muted', `${m.name}${score}${m.favorite ? ' ♥' : ''}`));
-        strip.appendChild(tile);
-      }
-      item.appendChild(strip);
-    }
-
-    const acts = el('div', 'row');
-    const open = el('button', 'btn sm primary', s.videoId === activeVideoId ? 'Go to' : 'Open');
-    open.type = 'button';
-    open.addEventListener('click', () => openSavedSession(s.videoId));
-    const watch = document.createElement('a');
-    watch.className = 'btn sm';
-    watch.textContent = 'Video ↗';
-    watch.href = watchUrl(s.videoId);
-    watch.target = '_blank';
-    watch.rel = 'noopener';
-    watch.style.textDecoration = 'none';
-    const pin = el('button', `btn sm ${s.pinned ? 'gold' : ''}`, s.pinned ? 'Unpin' : 'Pin');
-    pin.type = 'button';
-    pin.addEventListener('click', () => togglePinned(s.videoId));
-    const del = el('button', 'btn sm danger', 'Delete');
-    del.type = 'button';
-    del.addEventListener('click', () => {
-      armInlineConfirm(`del-sess-${s.videoId}`, del, 'Confirm delete?', () => {
-        deleteSavedSession(s).catch((err) => logStatus(`Delete failed: ${err.message}`, 'err'));
-      });
-    });
-    acts.append(open, watch, pin, del);
-    item.appendChild(acts);
-    return item;
-  }
-
-  let historySubTab = 'sessions'; // 'sessions' | 'stats' | 'compare'
-  let statsGroupFilter = '';
-  let statsEraFilter = '';
-  let statsSelectedMember = '';
-  let compareIds = [];
-  let compareMemberFilter = '';
-
-  function renderSessionsTab(token) {
-    const subBar = el('div', 'sub-tabs');
-    for (const [id, label] of [['sessions', 'Sessions'], ['stats', 'Stats'], ['compare', 'Compare']]) {
-      const b = el('button', `sub-tab ${historySubTab === id ? 'active' : ''}`, label);
-      b.type = 'button';
-      b.addEventListener('click', () => {
-        historySubTab = id;
-        renderActiveTab();
-      });
-      subBar.appendChild(b);
-    }
-    bodyEl.appendChild(subBar);
-
-    const groupNames = Object.fromEntries(rosters.map((r) => [r.id, r.name]));
-    const loadingCard = el('div', 'muted', 'Loading…');
-    bodyEl.appendChild(loadingCard);
-
-    SessionStore.listSessions().then((all) => {
-      if (token !== renderToken) return;
-      loadingCard.remove();
-      const rows = linkSessionNames(all.filter((s) => !isUntouchedSession(s)), rosters);
-      if (IN_APP && !rows.length) {
-        subBar.remove();
-        bodyEl.appendChild(renderWelcome());
-      } else if (historySubTab === 'stats') {
-        renderHistoryStats(rows, groupNames, token);
-      } else if (historySubTab === 'compare') {
-        renderHistoryCompare(rows, groupNames, token);
-      } else {
-        renderHistoryList(rows, groupNames, token);
-      }
-    }).catch((err) => {
-      if (token !== renderToken) return;
-      loadingCard.textContent = `Error: ${err.message}`;
-    });
-  }
-
-  function renderHistoryList(rows, groupNames, token) {
-    const filters = el('div', 'card');
-    const search = document.createElement('input');
-    search.type = 'text';
-    search.placeholder = 'Search song, show, date, member, note…';
-    search.setAttribute('aria-label', 'Search sessions');
-    search.value = sessionQuery.text;
-    filters.appendChild(search);
-    const grid = el('div', 'filter-grid');
-    filters.appendChild(grid);
-    const summary = el('div', 'muted', '');
-    filters.appendChild(summary);
-    bodyEl.appendChild(filters);
-    const list = el('div', 'sessions-grid');
-    bodyEl.appendChild(list);
-
-    const renderList = () => {
-      clearChildren(list);
-      const found = searchSessions(rows, sessionQuery, groupNames);
-      const limitNote = settings.keepAllCaptures || !settings.autoDeleteSessions ? '' : ` Only the last ${settings.maxSessions} are kept, plus pinned and finalized ones.`;
-      summary.textContent = `${found.length} of ${rows.length} sessions.${limitNote}`;
-      for (const row of found.slice(0, sessionLimit)) list.appendChild(renderSessionItem(row, token));
-      if (found.length > sessionLimit) {
-        const more = el('button', 'btn sm', `Show more (${found.length - sessionLimit} left)`);
-        more.type = 'button';
-        more.addEventListener('click', () => {
-          sessionLimit += SESSION_PAGE;
-          renderList();
-        });
-        list.appendChild(more);
-      }
-    };
-    const changed = () => {
-      sessionLimit = SESSION_PAGE;
-      renderList();
-    };
-    search.addEventListener('input', () => {
-      sessionQuery.text = search.value;
-      changed();
-    });
-
-    const addFilter = (key, label, options) => {
-      const lbl = el('label', 'field', label);
-      const select = document.createElement('select');
-      select.appendChild(new Option('Any', ''));
-      for (const [value, text] of options) select.appendChild(new Option(text, value));
-      if (sessionQuery[key] && !options.some(([value]) => value === sessionQuery[key])) sessionQuery[key] = '';
-      select.value = sessionQuery[key];
-      select.addEventListener('change', () => {
-        sessionQuery[key] = select.value;
-        changed();
-      });
-      lbl.appendChild(select);
-      grid.appendChild(lbl);
-    };
-
-    const members = rows.flatMap((s) => Object.values(s.members));
-    const sorted = (values) => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
-    const groups = sorted(rows.map((s) => s.groupId)).map((id) => [id, groupNames[id] || id]);
-    addFilter('group', 'Group', groups);
-    addFilter('member', 'Member', sorted(members.map((m) => m.name)).map((n) => [n, n]));
-    addFilter('tag', 'Tag', sorted(members.flatMap((m) => m.tags || [])).map((t) => [t, t]));
-    addFilter('minScore', 'Score at least', [9.5, 9, 8.5, 8, 7, 6].map((n) => [String(n), String(n)]));
-    addFilter('favorite', 'Favorites', [['yes', 'Only favorites']]);
-    renderList();
-  }
-
-  function makeEmptyState(message, btnLabel, onClick) {
-    const card = el('div', 'card empty-state');
-    card.appendChild(el('div', 'muted', message));
-    if (btnLabel && typeof onClick === 'function') {
-      const b = el('button', 'btn sm', btnLabel);
-      b.type = 'button';
-      b.addEventListener('click', onClick);
-      card.appendChild(b);
-    }
-    return card;
-  }
-
-  function renderHistoryStats(rows, groupNames, token) {
-    if (rows.length === 0) {
-      bodyEl.appendChild(makeEmptyState('Rate a few outfits on the Session tab to unlock member analytics.', 'Go to Session', () => {
-        activeTab = 'session';
-        renderActiveTab();
-      }));
-      return;
-    }
-    const groups = [...new Set(rows.map((s) => s.groupId).filter(Boolean))].sort((a, b) =>
-      (groupNames[a] || a).localeCompare(groupNames[b] || b)
-    );
-    if (statsGroupFilter && !groups.includes(statsGroupFilter)) statsGroupFilter = '';
-
-    const eraStats = computeEraStats(rows, statsGroupFilter);
-    const eraNames = eraStats.map((e) => e.era);
-    if (statsEraFilter && !eraNames.some((n) => n.toLowerCase() === statsEraFilter.toLowerCase())) {
-      statsEraFilter = '';
-    }
-    const filteredRows = statsEraFilter
-      ? rows.filter((s) => s.meta && typeof s.meta.era === 'string' && s.meta.era.trim().toLowerCase() === statsEraFilter.toLowerCase())
-      : rows;
-
-    const filterCard = el('div', 'card');
-    const stats = computeHistoryStats(filteredRows, statsGroupFilter);
-    const groupLabel = [
-      statsGroupFilter ? (groupNames[statsGroupFilter] || statsGroupFilter) : 'All groups',
-      statsEraFilter || '',
-    ].filter(Boolean).join(' · ');
-    const filterRow = el('div', 'row');
-    const lbl = el('label', 'field', 'Filter by group');
-    lbl.style.flex = '1';
-    const sel = document.createElement('select');
-    sel.appendChild(new Option('All groups', ''));
-    for (const gid of groups) sel.appendChild(new Option(groupNames[gid] || gid, gid));
-    sel.value = statsGroupFilter;
-    sel.addEventListener('change', () => {
-      statsGroupFilter = sel.value;
-      renderActiveTab();
-    });
-    lbl.appendChild(sel);
-    filterRow.appendChild(lbl);
-
-    if (eraNames.length > 0) {
-      const eLbl = el('label', 'field', 'Filter by era');
-      eLbl.style.flex = '1';
-      const eSel = document.createElement('select');
-      eSel.appendChild(new Option('All eras', ''));
-      for (const name of eraNames) eSel.appendChild(new Option(name, name));
-      eSel.value = statsEraFilter;
-      eSel.addEventListener('change', () => {
-        statsEraFilter = eSel.value;
-        renderActiveTab();
-      });
-      eLbl.appendChild(eSel);
-      filterRow.appendChild(eLbl);
-    }
-
-    const fileSuffix = `${statsGroupFilter || 'all'}${statsEraFilter ? `_${statsEraFilter}` : ''}`;
-    const exportCsvBtn = el('button', 'btn sm', 'Export CSV');
-    exportCsvBtn.type = 'button';
-    exportCsvBtn.addEventListener('click', () => {
-      const csv = buildStatsCsv(stats, groupLabel);
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-      const fname = `${sanitizeFilename(`kpop_fit_stats_${fileSuffix}`)}.csv`;
-      downloadBlob(blob, fname);
-      logStatus(`Exported stats CSV (${fname}).`, 'ok');
-    });
-    const exportJsonBtn = el('button', 'btn sm', 'Export JSON');
-    exportJsonBtn.type = 'button';
-    exportJsonBtn.addEventListener('click', () => {
-      const payload = JSON.stringify({
-        exportedAt: new Date().toISOString(),
-        groupFilter: statsGroupFilter || null,
-        eraFilter: statsEraFilter || null,
-        groupLabel,
-        ...stats,
-      }, null, 2);
-      const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
-      const fname = `${sanitizeFilename(`kpop_fit_stats_${fileSuffix}`)}.json`;
-      downloadBlob(blob, fname);
-      logStatus(`Exported stats JSON (${fname}).`, 'ok');
-    });
-    const btnWrap = el('div', 'row');
-    btnWrap.style.alignSelf = 'flex-end';
-    btnWrap.append(exportCsvBtn, exportJsonBtn);
-    filterRow.appendChild(btnWrap);
-    filterCard.appendChild(filterRow);
-    bodyEl.appendChild(filterCard);
-    const kpiGrid = el('div', 'kpi-grid');
-    const kpis = [
-      [String(stats.sessionCount), 'Sessions'],
-      [String(stats.ratedCount), 'Rated Fits'],
-      [stats.overallAvg !== null ? stats.overallAvg.toFixed(1) : '—', 'Overall Avg'],
-      [stats.topTags[0] ? stats.topTags[0].tag : '—', 'Top Tag'],
-    ];
-    for (const [val, label] of kpis) {
-      const k = el('div', 'kpi-card');
-      k.append(el('div', 'kpi-val', val), el('div', 'kpi-lbl', label));
-      kpiGrid.appendChild(k);
-    }
-    bodyEl.appendChild(kpiGrid);
-
-    const statsGrid = el('div', 'stats-grid');
-    const dist = computeTierDistribution(filteredRows, statsGroupFilter);
-    if (dist.total > 0) {
-      const distCard = el('div', 'card');
-      distCard.appendChild(el('strong', '', 'Tier Distribution'));
-      for (const tier of ['S', 'A', 'B', 'C', 'D']) {
-        const count = dist[tier];
-        const pct = Math.round((count / dist.total) * 100);
-        const row = el('div', 'stat-row');
-        const head = el('div', 'stat-head');
-        head.append(
-          el('span', `tier-pill tier-${tier.toLowerCase()}`, tier),
-          el('span', 'muted', `${count} (${pct}%)`)
-        );
-        const track = el('div', 'stat-bar-track');
-        const fill = el('div', `stat-bar-fill tier-${tier.toLowerCase()}`);
-        fill.style.width = `${count > 0 ? Math.max(4, pct) : 0}%`;
-        track.appendChild(fill);
-        row.append(head, track);
-        distCard.appendChild(row);
-      }
-      statsGrid.appendChild(distCard);
-    }
-
-    if (stats.topTags.length > 0) {
-      const tagCard = el('div', 'card');
-      tagCard.appendChild(el('strong', '', 'Most-Used Tags'));
-      const maxC = stats.topTags[0].count;
-      for (const t of stats.topTags.slice(0, 10)) {
-        const row = el('div', 'stat-row');
-        const head = el('div', 'stat-head');
-        head.append(el('span', '', t.tag), el('span', 'muted', `${t.count}`));
-        const track = el('div', 'stat-bar-track');
-        const fill = el('div', 'stat-bar-fill tag-fill');
-        fill.style.width = `${Math.max(8, Math.round((t.count / maxC) * 100))}%`;
-        track.appendChild(fill);
-        row.append(head, track);
-        tagCard.appendChild(row);
-      }
-      statsGrid.appendChild(tagCard);
-    }
-    if (statsGrid.children.length > 0) bodyEl.appendChild(statsGrid);
-
-    if (eraStats.length > 0) {
-      const eraCard = el('div', 'card');
-      eraCard.appendChild(el('strong', '', 'Best Eras (click to filter)'));
-      for (const e of eraStats.slice(0, 12)) {
-        const active = statsEraFilter.toLowerCase() === e.era.toLowerCase();
-        const eBtn = el('button', `stat-row-btn ${active ? 'active' : ''}`);
-        eBtn.type = 'button';
-        eBtn.addEventListener('click', () => {
-          statsEraFilter = active ? '' : e.era;
-          renderActiveTab();
-        });
-        const row = el('div', 'stat-row');
-        const head = el('div', 'stat-head');
-        const left = el('span', '', `${e.era} (${e.sessionCount} ${e.sessionCount === 1 ? 'stage' : 'stages'})`);
-        const tier = e.avg !== null ? scoreToTier(e.avg) : 'D';
-        const right = el('span', 'row');
-        if (e.avg !== null) {
-          right.append(
-            el('span', `tier-pill tier-${tier.toLowerCase()}`, tier),
-            el('span', 'stat-num', e.avg.toFixed(2))
-          );
-        } else {
-          right.appendChild(el('span', 'muted', 'Unrated'));
-        }
-        head.append(left, right);
-        const track = el('div', 'stat-bar-track');
-        const fill = el('div', `stat-bar-fill tier-${tier.toLowerCase()}`);
-        fill.style.width = `${e.avg !== null ? clamp(e.avg * 10, 6, 100) : 0}%`;
-        track.appendChild(fill);
-        row.append(head, track);
-        if (e.topMember) row.appendChild(el('div', 'muted', `Top: ${e.topMember}`));
-        eBtn.appendChild(row);
-        eraCard.appendChild(eBtn);
-      }
-      bodyEl.appendChild(eraCard);
-    }
-
-    const lbCard = el('div', 'card');
-    lbCard.appendChild(el('strong', '', 'Member Leaderboard (click for Top 3 fits)'));
-    if (statsSelectedMember && !stats.members.some((m) => m.name === statsSelectedMember)) {
-      statsSelectedMember = '';
-    }
-    if (stats.members.length === 0) {
-      lbCard.appendChild(el('div', 'muted', 'No scored outfits yet for this filter.'));
-    } else {
-      for (const m of stats.members.slice(0, 20)) {
-        const isSelected = statsSelectedMember === m.name;
-        const rowBtn = el('button', `stat-row-btn ${isSelected ? 'active' : ''}`);
-        rowBtn.type = 'button';
-        rowBtn.addEventListener('click', () => {
-          statsSelectedMember = isSelected ? '' : m.name;
-          renderActiveTab();
-        });
-        const row = el('div', 'stat-row');
-        const head = el('div', 'stat-head');
-        const left = el('span', '', `${isSelected ? '▾ ' : '▸ '}${m.name}${m.mvpCount > 0 ? `  👑${m.mvpCount}` : ''}`);
-        const tier = scoreToTier(m.avg);
-        const right = el('span', 'row');
-        const pill = el('span', `tier-pill tier-${tier.toLowerCase()}`, tier);
-        right.append(pill, el('span', 'stat-num', `${m.avg.toFixed(2)} (${m.count})`));
-        head.append(left, right);
-        const track = el('div', 'stat-bar-track');
-        const fill = el('div', `stat-bar-fill tier-${tier.toLowerCase()}`);
-        fill.style.width = `${clamp(m.avg * 10, 6, 100)}%`;
-        track.appendChild(fill);
-        row.append(head, track);
-        rowBtn.appendChild(row);
-        lbCard.appendChild(rowBtn);
-
-        if (isSelected) {
-          const best = getMemberBestFits(filteredRows, m.name, statsGroupFilter, 3);
-          if (best.length > 0) {
-            const gallery = el('div', 'best-gallery');
-            for (const fit of best) {
-              const tile = el('div', 'best-tile');
-              if (fit.frameId) {
-                const im = document.createElement('img');
-                im.className = 'best-thumb';
-                im.alt = `${m.name} ${fit.song || ''}`;
-                getThumbUrl(fit.frameId).then((url) => {
-                  if (token === renderToken && url) im.src = url;
-                }).catch(() => {});
-                tile.appendChild(im);
-              } else {
-                tile.appendChild(el('div', 'best-thumb cmp-empty', 'No photo'));
-              }
-              const sHead = el('div', 'stat-head');
-              sHead.append(
-                el('span', `tier-pill tier-${(fit.tier || 'd').toLowerCase()}`, `${fit.score.toFixed(1)} ${fit.tier || ''}`),
-                el('span', 'muted', fit.date || '')
-              );
-              tile.appendChild(sHead);
-              tile.appendChild(el('div', 'muted', [fit.song || fit.show || videoOf(fit.videoId), outfitLabel(fit), fit.favorite ? '♥' : ''].filter(Boolean).join(' · ')));
-              const openFit = el('button', 'btn sm', 'Open');
-              openFit.type = 'button';
-              openFit.addEventListener('click', (e) => {
-                e.stopPropagation();
-                openSavedSession(fit.videoId);
-              });
-              tile.appendChild(openFit);
-              gallery.appendChild(tile);
-            }
-            lbCard.appendChild(gallery);
-          }
-        }
-      }
-    }
-    bodyEl.appendChild(lbCard);
-  }
-
-  function renderHistoryCompare(rows, groupNames, token) {
-    if (rows.length < 2) {
-      bodyEl.appendChild(makeEmptyState('Save at least 2 sessions to compare outfits side by side.', 'Go to Session', () => {
-        activeTab = 'session';
-        renderActiveTab();
-      }));
-      return;
-    }
-    const validSet = new Set(rows.map((s) => s.videoId));
-    compareIds = compareIds.filter((id) => validSet.has(id)).slice(0, 3);
-    if (compareIds.length < 2) {
-      const sorted = [...rows].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      // Reverse to oldest -> newest so score deltas and Biggest shift point forward in time
-      compareIds = sorted.slice(0, 2).reverse().map((s) => s.videoId);
-    }
-
-    const pickCard = el('div', 'card');
-    pickCard.appendChild(el('strong', '', 'Pick 2–3 sessions to compare'));
-    const picker = el('div', 'cmp-picker');
-    const byId = new Map(rows.map((s) => [s.videoId, s]));
-    for (const s of rows) {
-      const label = [(s.meta && s.meta.song) || groupNames[s.groupId] || videoOf(s.videoId), outfitLabel(s), s.meta && s.meta.date].filter(Boolean).join(' · ');
-      const active = compareIds.includes(s.videoId);
-      const chip = el('button', `cmp-chip ${active ? 'active' : ''}`, label);
-      chip.type = 'button';
-      chip.addEventListener('click', () => {
-        if (compareIds.includes(s.videoId)) {
-          if (compareIds.length <= 1) return;
-          compareIds = compareIds.filter((id) => id !== s.videoId);
-        } else {
-          if (compareIds.length >= 3) compareIds.shift();
-          compareIds.push(s.videoId);
-        }
-        renderActiveTab();
-      });
-      picker.appendChild(chip);
-    }
-    pickCard.appendChild(picker);
-
-    const selected = compareIds.map((id) => byId.get(id)).filter(Boolean);
-    const memberNames = [...new Set(selected.flatMap((s) => Object.values(s.members).map((m) => m.name)).filter(Boolean))].sort((a, b) =>
-      a.localeCompare(b)
-    );
-    if (compareMemberFilter && !memberNames.includes(compareMemberFilter)) compareMemberFilter = '';
-
-    const ctrlRow = el('div', 'row');
-    const mSel = document.createElement('select');
-    mSel.style.flex = '1 1 160px';
-    mSel.style.width = 'auto';
-    mSel.setAttribute('aria-label', 'Member to compare');
-    mSel.appendChild(new Option('All members', ''));
-    for (const n of memberNames) mSel.appendChild(new Option(n, n));
-    mSel.value = compareMemberFilter;
-    mSel.addEventListener('change', () => {
-      compareMemberFilter = mSel.value;
-      renderActiveTab();
-    });
-    const copyCmp = el('button', 'btn sm', 'Copy Summary');
-    copyCmp.type = 'button';
-    copyCmp.addEventListener('click', () => {
-      const lines = selected.map((s) => {
-        const title = [groupNames[s.groupId] || '', (s.meta && s.meta.song) || videoOf(s.videoId), outfitLabel(s), s.meta && s.meta.show, s.meta && s.meta.date].filter(Boolean).join(' · ');
-        const ms = (s.order || []).map((id) => s.members[id]).filter(Boolean)
-          .filter((m) => !compareMemberFilter || m.name === compareMemberFilter);
-        const body = ms.map((m) => `  - ${m.name}: ${m.score !== null && typeof m.score === 'number' ? `${m.score.toFixed(1)} (${scoreToTier(m.score)})` : '—'}${(m.tags || []).length ? ` [${m.tags.join(', ')}]` : ''}`).join('\n');
-        return `### ${title}\n${body}`;
-      }).join('\n\n');
-      const win = isPopoutOpen() ? popoutWindow : window;
-      if (win.navigator.clipboard && typeof win.navigator.clipboard.writeText === 'function') {
-        win.navigator.clipboard.writeText(lines)
-          .then(() => logStatus('Copied comparison summary to clipboard.', 'ok'))
-          .catch((err) => logStatus(`Copy failed: ${err.message}`, 'err'));
-      } else {
-        logStatus('Clipboard text API unavailable in this browser.', 'warn');
-      }
-    });
-    const latestTwoBtn = el('button', 'btn sm', 'Latest 2');
-    latestTwoBtn.type = 'button';
-    latestTwoBtn.title = 'Compare the 2 most recently updated sessions';
-    latestTwoBtn.addEventListener('click', () => {
-      const sorted = [...rows].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      // Reverse to oldest -> newest so score deltas and Biggest shift point forward in time
-      compareIds = sorted.slice(0, 2).reverse().map((s) => s.videoId);
-      renderActiveTab();
-    });
-    const exportCmpPng = el('button', 'btn sm primary', 'Export PNG');
-    exportCmpPng.type = 'button';
-    exportCmpPng.disabled = selected.length < 2;
-    exportCmpPng.title = 'Save side-by-side comparison as a shareable PNG';
-    exportCmpPng.addEventListener('click', async () => {
-      try {
-        const canvas = await renderCompareCard(selected, groupNames, compareMemberFilter, settings);
-        const blob = await canvasToBlob(canvas, 'image/png', 1);
-        const namePart = compareMemberFilter || selected.map((s) => [(s.meta && s.meta.song) || videoOf(s.videoId), outfitLabel(s)].filter(Boolean).join(' ')).join('_vs_');
-        const fname = `${sanitizeFilename(`compare_${namePart}`)}.png`;
-        try {
-          const folder = await openDestination();
-          logStatus(`Saved comparison PNG to ${await saveFile(folder, blob, fname)}.`, 'ok');
-        } catch (_) {
-          downloadBlob(blob, fname);
-          logStatus(`Downloaded comparison PNG (${fname}).`, 'ok');
-        }
-      } catch (err) {
-        logStatus(`Compare PNG failed: ${err.message}`, 'err');
-      }
-    });
-
-    ctrlRow.append(mSel, latestTwoBtn);
-    const lastSame = session ? findLastSameGroupSession(rows, session) : null;
-    if (lastSame && rows.some((r) => r.videoId === session.videoId)) {
-      const vsLastBtn = el('button', 'btn sm', 'vs Last');
-      vsLastBtn.type = 'button';
-      vsLastBtn.title = 'Compare current session with the previous saved stage of this group';
-      vsLastBtn.addEventListener('click', () => {
-        compareIds = [lastSame.videoId, session.videoId];
-        renderActiveTab();
-      });
-      ctrlRow.appendChild(vsLastBtn);
-    }
-    ctrlRow.append(copyCmp, exportCmpPng);
-    pickCard.appendChild(ctrlRow);
-    bodyEl.appendChild(pickCard);
-
-    const cmpSummary = summarizeComparison(selected, compareMemberFilter);
-    if (cmpSummary) {
-      const sumCard = el('div', 'card row');
-      sumCard.style.justifyContent = 'space-between';
-      const jumpDiff = cmpSummary.biggest.diff;
-      const jumpCls = jumpDiff > 0 ? 'up' : jumpDiff < 0 ? 'down' : 'flat';
-      const jumpTxt = jumpDiff > 0 ? `+${jumpDiff.toFixed(1)}` : jumpDiff.toFixed(1);
-      const left = el('span', 'row');
-      left.style.gap = '6px';
-      left.append(
-        el('span', 'muted', 'Biggest shift:'),
-        el('strong', '', cmpSummary.biggest.name),
-        el('span', `delta-pill delta-${jumpCls}`, jumpTxt)
-      );
-      const avgShiftTxt = cmpSummary.avgShift > 0 ? `+${cmpSummary.avgShift.toFixed(2)}` : cmpSummary.avgShift.toFixed(2);
-      const avgShiftCls = cmpSummary.avgShift > 0 ? 'up' : cmpSummary.avgShift < 0 ? 'down' : 'flat';
-      const right = el('span', 'row');
-      right.style.gap = '6px';
-      right.append(
-        el('span', 'muted', 'Avg shift:'),
-        el('span', `delta-pill delta-${avgShiftCls}`, avgShiftTxt)
-      );
-      sumCard.append(left, right);
-      bodyEl.appendChild(sumCard);
-    }
-
-    const columns = `repeat(${selected.length}, minmax(0, 1fr))`;
-    const headRow = el('div', 'cmp-grid cmp-heads');
-    headRow.style.gridTemplateColumns = columns;
-    for (const s of selected) {
-      const hdr = el('div', 'cmp-hdr');
-      hdr.appendChild(el('strong', '', [(s.meta && s.meta.song) || groupNames[s.groupId] || videoOf(s.videoId), outfitLabel(s)].filter(Boolean).join(' · ')));
-      hdr.appendChild(el('div', 'muted', [s.meta && s.meta.show, s.meta && s.meta.date].filter(Boolean).join(' · ') || '—'));
-      headRow.appendChild(hdr);
-    }
-    bodyEl.appendChild(headRow);
-
-    const grid = el('div', 'cmp-grid');
-    grid.style.gridTemplateColumns = columns;
-    for (const row of alignCompareRows(selected, compareMemberFilter)) {
-      row.forEach((m, colIdx) => {
-        if (!m) {
-          grid.appendChild(el('div', 'cmp-tile cmp-empty', 'Not in this session'));
-          return;
-        }
-        const tile = el('div', 'cmp-tile');
-        if (m.frameId) {
-          const img = document.createElement('img');
-          img.className = 'cmp-thumb';
-          img.alt = m.name;
-          getThumbUrl(m.frameId).then((url) => {
-            if (token !== renderToken || !url) return;
-            img.src = url;
-          }).catch(() => {});
-          tile.appendChild(img);
-        } else {
-          tile.appendChild(el('div', 'cmp-thumb cmp-empty', 'No photo'));
-        }
-        const info = el('div', 'cmp-info');
-        const top = el('div', 'stat-head');
-        top.appendChild(el('span', '', m.name));
-        if (m.score !== null && typeof m.score === 'number') {
-          const t = scoreToTier(m.score);
-          const badges = el('span', 'row');
-          badges.style.gap = '2px';
-          badges.appendChild(el('span', `tier-pill tier-${t.toLowerCase()}`, `${m.score.toFixed(1)} ${t}`));
-          const delta = compareCellDelta(row, colIdx);
-          if (delta) badges.appendChild(el('span', `delta-pill delta-${delta.cls}`, delta.text));
-          top.appendChild(badges);
-        }
-        info.appendChild(top);
-        if (Array.isArray(m.tags) && m.tags.length > 0) {
-          info.appendChild(el('div', 'muted', m.tags.join(' · ')));
-        }
-        if (m.note) info.appendChild(el('div', 'muted', m.note));
-        tile.appendChild(info);
-        grid.appendChild(tile);
-      });
-    }
-    bodyEl.appendChild(grid);
-  }
-
-  // --- Tab: Export ---
-  function renderExportTab(token) {
-    if (!session) {
-      bodyEl.appendChild(makeEmptyState('Start or open a session on the Session tab to export a card.', 'Go to Session', () => {
-        activeTab = 'session';
-        renderActiveTab();
-      }));
-      return;
-    }
-
-    const isLook = isLookLayout(settings.cardLayout);
-    const hasSizes = LOOK_LAYOUTS.includes(settings.cardLayout);
-    const isSharp = isLook && !(hasSizes && settings.photoSize !== 'big'); // Saved with twice the pixels each way
-    const isSolo = settings.cardLayout === 'solo';
-    const [ctrlCol, previewCol] = addSplit('export-split');
-    previewCol.classList.add('sticky');
-    const ctrl = el('div', 'card');
-    ctrl.appendChild(el('strong', '', 'Card Options'));
-
-    const addSectionLabel = (text) => {
-      const lbl = el('div', 'export-sec-label', text);
-      ctrl.appendChild(lbl);
-    };
-    const addDivider = () => {
-      ctrl.appendChild(el('div', 'export-divider'));
-    };
-
-    addSectionLabel('Layout');
-    const layoutRow = el('div', 'row');
-    for (const [key, label] of CARD_LAYOUTS) {
-      const b = el('button', `btn sm ${settings.cardLayout === key ? 'active' : ''}`, label);
-      b.type = 'button';
-      b.addEventListener('click', () => {
-        patchSettings({ cardLayout: key });
-        renderActiveTab();
-      });
-      layoutRow.appendChild(b);
-    }
-    ctrl.appendChild(layoutRow);
-    if (hasSizes) {
-      const sizeRow = el('div', 'row');
-      sizeRow.appendChild(el('span', 'muted', 'Photos:'));
-      for (const [key, label] of SETTING_OPTIONS.photoSize) {
-        const b = el('button', `btn sm ${settings.photoSize === key ? 'active' : ''}`, label);
-        b.type = 'button';
-        b.setAttribute('aria-pressed', String(settings.photoSize === key));
-        b.addEventListener('click', () => {
-          patchSettings({ photoSize: key });
-          renderActiveTab();
-        });
-        sizeRow.appendChild(b);
-      }
-      ctrl.appendChild(sizeRow);
-    }
-    const soloMembers = isSolo
-      ? lookOrder(settings, session.order.map((id) => ({ ...session.members[id], id })).filter((m) => m.name && (settings.includeMissing || m.frameId))).map((x) => x.member)
-      : [];
-    if (!soloMembers.some((m) => m.id === soloMemberId)) soloMemberId = soloMembers.length ? soloMembers[0].id : '';
-    if (soloMembers.length) {
-      const lbl = el('label', 'field', 'Member');
-      const sel = document.createElement('select');
-      for (const m of soloMembers) sel.appendChild(new Option(m.name, m.id));
-      sel.value = soloMemberId;
-      sel.addEventListener('change', () => {
-        soloMemberId = sel.value;
-        renderActiveTab();
-      });
-      lbl.appendChild(sel);
-      ctrl.appendChild(lbl);
-      const saveAllLabel = `Save all ${soloMembers.length} members`;
-      const saveAll = el('button', 'btn sm', saveAllLabel);
-      saveAll.type = 'button';
-      saveAll.addEventListener('click', async () => {
-        saveAll.disabled = true;
-        try {
-          const folder = await openDestination();
-          let where = '';
-          for (let i = 0; i < soloMembers.length; i++) {
-            const m = soloMembers[i];
-            if (saveAll.isConnected) saveAll.textContent = `Saving ${i + 1}/${soloMembers.length}…`;
-            const canvas = await renderActiveCard({ soloId: m.id });
-            where = await saveFile(folder, await canvasToBlob(canvas, 'image/png', 1), getFilename(m.name));
-          }
-          logStatus(`Saved ${soloMembers.length} pictures to ${where}.`, 'ok');
-        } catch (err) {
-          logStatus(`Save failed: ${err.message}`, 'err');
-        } finally {
-          if (saveAll.isConnected) {
-            saveAll.textContent = saveAllLabel;
-            saveAll.disabled = false;
-          }
-        }
-      });
-      ctrl.appendChild(saveAll);
-    }
-    if (settings.cardLayout === 'frames') ctrl.appendChild(el('div', 'muted', 'Shows every photo whole, without your crop. The picture gets taller with each member.'));
-
-    const presetRow = el('div', 'row');
-    presetRow.appendChild(el('span', 'muted', 'Presets:'));
-    const exportPresets = [
-      ['Minimal', 'Clean portrait grid with scores only', {
-        cardLayout: 'grid', showScores: true, showAverage: false, showMvp: false,
-        showRankStrip: false, showNotesOnCard: false, includeMissing: false,
-        cardWatermark: false, showVideoUrlOnCard: false,
-      }],
-      ['Full Stats', 'All ratings, notes, rank strip, MVP, and missing members', {
-        cardLayout: 'grid', showScores: true, showAverage: true, showMvp: true,
-        showRankStrip: true, showNotesOnCard: true, includeMissing: true,
-        cardWatermark: false,
-      }],
-      ['Social 4:5', 'Portrait 4:5 share card ready for posts', {
-        cardLayout: 'grid', cardAspect: '4:5', showScores: true, showAverage: true,
-        showMvp: true, showRankStrip: false, showNotesOnCard: true,
-        includeMissing: false, cardWatermark: Boolean(settings.handle), showVideoUrlOnCard: false,
-      }],
-    ];
-    for (const [label, tip, patch] of exportPresets) {
-      const isPresetActive = Object.entries(patch).every(([k, v]) => settings[k] === v);
-      const pb = el('button', `btn sm ${isPresetActive ? 'active' : ''}`, label);
-      pb.type = 'button';
-      pb.title = tip;
-      pb.setAttribute('aria-pressed', isPresetActive ? 'true' : 'false');
-      pb.addEventListener('click', () => {
-        patchSettings(patch);
-        showDrawerToast(`Applied "${label}" preset.`, 'info');
-        renderActiveTab();
-      });
-      presetRow.appendChild(pb);
-    }
-    const savePresetBtn = el('button', 'btn sm', '+ Save');
-    savePresetBtn.type = 'button';
-    savePresetBtn.title = 'Save these card options as a preset. The footer caption and era badge are not included.';
-    presetRow.appendChild(savePresetBtn);
-    ctrl.appendChild(presetRow);
-
-    const customPresetWrap = el('div', 'row');
-    customPresetWrap.style.gap = '4px';
-    const savedSetups = Array.isArray(settings.setups) ? settings.setups : [];
-    for (let sIdx = 0; sIdx < savedSetups.length; sIdx++) {
-      const setup = savedSetups[sIdx];
-      const vals = pickSetupValues(setup.values, CARD_SETUP_KEYS);
-      if (Object.keys(vals).length === 0) continue;
-      const isCustomActive = Object.entries(vals).every(([k, v]) => settings[k] === v);
-      const chip = el('span', `preset-chip ${isCustomActive ? 'active' : ''}`);
-      const applyBtn = el('button', `btn sm ${isCustomActive ? 'active' : ''}`, setup.name);
-      applyBtn.type = 'button';
-      applyBtn.title = `Apply saved preset "${setup.name}"`;
-      applyBtn.addEventListener('click', () => {
-        patchSettings(vals);
-        showDrawerToast(`Applied preset "${setup.name}".`, 'info');
-        renderActiveTab();
-      });
-      const delBtn = el('button', 'btn sm danger stage-del', '×');
-      delBtn.type = 'button';
-      delBtn.title = `Delete saved preset "${setup.name}"`;
-      delBtn.addEventListener('click', () => {
-        armInlineConfirm(`del-exp-preset-${sIdx}`, delBtn, '?', () => {
-          settings.setups = savedSetups.filter((_, i) => i !== sIdx);
-          RosterStore.saveSettings(settings);
-          showDrawerToast(`Deleted preset "${setup.name}".`, 'info');
-          renderActiveTab();
-        });
-      });
-      chip.append(applyBtn, delBtn);
-      customPresetWrap.appendChild(chip);
-    }
-    if (customPresetWrap.childElementCount > 0) ctrl.appendChild(customPresetWrap);
-
-    const savePresetRow = el('div', 'row');
-    savePresetRow.style.display = 'none';
-    const presetNameInp = document.createElement('input');
-    presetNameInp.type = 'text';
-    presetNameInp.maxLength = 40;
-    presetNameInp.placeholder = 'Preset name…';
-    presetNameInp.style.width = '150px';
-    const presetDoSave = el('button', 'btn sm primary', 'Save');
-    presetDoSave.type = 'button';
-    const presetCancel = el('button', 'btn sm', 'Cancel');
-    presetCancel.type = 'button';
-    const commitPreset = () => {
-      const name = presetNameInp.value.trim().slice(0, 40);
-      if (!name) return;
-      const list = Array.isArray(settings.setups) ? [...settings.setups] : [];
-      const existing = list.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
-      const entry = { name, values: pickSetupValues(settings, CARD_SETUP_KEYS) };
-      if (existing >= 0) {
-        list[existing] = entry;
-      } else {
-        if (list.length >= MAX_SETUPS) {
-          showDrawerToast(`Delete a preset first (${MAX_SETUPS} max).`, 'warn');
-          return;
-        }
-        list.push(entry);
-      }
-      settings.setups = list;
-      RosterStore.saveSettings(settings);
-      showDrawerToast(`Saved preset "${name}".`, 'ok');
-      renderActiveTab();
-    };
-    savePresetBtn.addEventListener('click', () => {
-      savePresetRow.style.display = savePresetRow.style.display === 'none' ? 'flex' : 'none';
-      if (savePresetRow.style.display === 'flex') presetNameInp.focus();
-    });
-    presetDoSave.addEventListener('click', commitPreset);
-    presetCancel.addEventListener('click', () => {
-      presetNameInp.value = '';
-      savePresetRow.style.display = 'none';
-    });
-    presetNameInp.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        commitPreset();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        presetNameInp.value = '';
-        savePresetRow.style.display = 'none';
-      }
-    });
-    savePresetRow.append(presetNameInp, presetDoSave, presetCancel);
-    ctrl.appendChild(savePresetRow);
-
-    const row = el('div', 'row');
-    if (settings.cardLayout !== 'tierlist' && settings.cardLayout !== 'frames') {
-      for (const key of ['4:5', '1:1']) {
-        const b = el('button', `btn sm ${settings.cardAspect === key ? 'active' : ''}`, isSharp ? (key === '4:5' ? '4:5 (2160×2700)' : '1:1 (2160×2160)') : (key === '4:5' ? '4:5 (1080×1350)' : '1:1 (1080×1080)'));
-        b.type = 'button';
-        b.addEventListener('click', () => {
-          settings.cardAspect = key;
-          RosterStore.saveSettings(settings);
-          renderActiveTab();
-        });
-        row.appendChild(b);
-      }
-      ctrl.appendChild(row);
-    }
-
-    addDivider();
-    addSectionLabel('Toggles');
-
-    const incMissing = el('label', 'row');
-    const incCb = document.createElement('input');
-    incCb.type = 'checkbox';
-    incCb.checked = settings.includeMissing;
-    incCb.addEventListener('change', () => {
-      settings.includeMissing = incCb.checked;
-      RosterStore.saveSettings(settings);
-      renderActiveTab();
-    });
-    incMissing.appendChild(incCb);
-    incMissing.appendChild(el('span', 'muted', 'Include members without photos'));
-    ctrl.appendChild(incMissing);
-
-    const showNotes = el('label', 'row');
-    const noteCb = document.createElement('input');
-    noteCb.type = 'checkbox';
-    noteCb.checked = settings.showNotesOnCard;
-    noteCb.addEventListener('change', () => {
-      settings.showNotesOnCard = noteCb.checked;
-      RosterStore.saveSettings(settings);
-      renderActiveTab();
-    });
-    showNotes.appendChild(noteCb);
-    showNotes.appendChild(el('span', 'muted', 'Show notes/tags on tiles'));
-    ctrl.appendChild(showNotes);
-
-    const toggle = (key, label) => makeCheckbox(label, settings[key], (on) => {
-      patchSettings({ [key]: on });
-      renderActiveTab();
-    });
-    ctrl.append(
-      toggle('showScores', 'Show scores and tier colors'),
-      toggle('showAverage', 'Show the average'),
-      toggle('showMvp', 'Show the MVP')
-    );
-    if (!isLook) ctrl.appendChild(toggle('showRankStrip', 'Show Top 3 ranking strip'));
-
-    addDivider();
-    addSectionLabel('Theme');
-    if (hasSizes) ctrl.append(makeSelect('lookColors', 'Colors', renderActiveTab));
-    else if (!isLook) ctrl.append(makeGrid(makeSelect('cardTheme', 'Color', renderActiveTab), makeSelect('cardColumns', 'Columns', renderActiveTab)));
-
-    if (!isLook && settings.cardTheme === 'custom') {
-      const customWrap = el('div', 'field');
-      const colorRow = el('div', 'row');
-      colorRow.style.gap = '10px';
-      colorRow.style.alignItems = 'center';
-      let colorTimer = null;
-      const makeColorPicker = (key, label, fallback) => {
-        const wrap = el('label', 'row');
-        wrap.style.gap = '6px';
-        const inp = document.createElement('input');
-        inp.type = 'color';
-        inp.value = normalizeHexColor(settings[key], fallback);
-        inp.style.width = '30px';
-        inp.style.height = '24px';
-        inp.style.padding = '0';
-        inp.style.border = '1px solid #3f3f52';
-        inp.style.borderRadius = '4px';
-        inp.style.background = 'transparent';
-        inp.style.cursor = 'pointer';
-        const hexTxt = el('span', 'hex-readout', inp.value);
-        inp.addEventListener('input', () => {
-          const val = normalizeHexColor(inp.value, fallback);
-          hexTxt.textContent = val;
-          patchSettings({ [key]: val });
-          if (colorTimer) cancelTimer(colorTimer);
-          colorTimer = trackTimeout(() => {
-            colorTimer = null;
-            if (token === renderToken) refreshPreview();
-          }, 120);
-        });
-        wrap.append(inp, el('span', 'muted', label), hexTxt);
-        return wrap;
-      };
-      const resetColors = el('button', 'btn sm', 'Reset');
-      resetColors.type = 'button';
-      resetColors.addEventListener('click', () => {
-        if (colorTimer) { cancelTimer(colorTimer); colorTimer = null; }
-        patchSettings({ customThemeBg: '#0f0f14', customThemeAccent: '#8b5cf6' });
-        renderActiveTab();
-      });
-      colorRow.append(
-        makeColorPicker('customThemeBg', 'Background', '#0f0f14'),
-        makeColorPicker('customThemeAccent', 'Accent', '#8b5cf6'),
-        resetColors
-      );
-      const swatchRow = el('div', 'swatch-row');
-      swatchRow.appendChild(el('span', 'muted', 'Quick palettes:'));
-      for (const [label, bg, accent] of [
-        ['Magenta', '#140c14', '#ec4899'],
-        ['Ocean', '#09121c', '#38bdf8'],
-        ['Purple', '#110e1c', '#a855f7'],
-        ['Forest', '#0a1410', '#10b981'],
-        ['Cream', '#f7f4ff', '#7c3aed'],
-      ]) {
-        const sw = el('button', 'swatch-btn');
-        sw.type = 'button';
-        sw.title = `${label} (${bg} / ${accent})`;
-        sw.style.background = `linear-gradient(135deg, ${bg} 50%, ${accent} 50%)`;
-        sw.addEventListener('click', () => {
-          if (colorTimer) { cancelTimer(colorTimer); colorTimer = null; }
-          patchSettings({ customThemeBg: bg, customThemeAccent: accent });
-          renderActiveTab();
-        });
-        swatchRow.appendChild(sw);
-      }
-      customWrap.append(colorRow, swatchRow);
-      ctrl.appendChild(customWrap);
-    }
-
-    const extraDetails = document.createElement('details');
-    extraDetails.className = 'kfr-details';
-    if (settings.cardFooter || settings.cardEraBadge || settings.showVideoUrlOnCard || (!isLook && (settings.cardAccentFrame !== 'none' || settings.cardWatermark))) {
-      extraDetails.open = true;
-    }
-    extraDetails.appendChild(el('summary', '', isLook ? 'Style extras (Footer, Era badge, Link)' : 'Style extras (Footer, Era badge, Frame, Watermark)'));
-    const extraBody = el('div', 'kfr-details-body');
-
-    const footerLbl = el('label', 'field', 'Footer caption (optional)');
-    const footerInp = document.createElement('input');
-    footerInp.type = 'text';
-    footerInp.maxLength = 80;
-    footerInp.placeholder = 'e.g. Best stage of the era · @handle';
-    footerInp.value = settings.cardFooter || '';
-    let footerTimer = null;
-    footerInp.addEventListener('input', () => {
-      const val = footerInp.value.slice(0, 80);
-      patchSettings({ cardFooter: val });
-      if (footerTimer) cancelTimer(footerTimer);
-      footerTimer = trackTimeout(() => {
-        footerTimer = null;
-        if (token === renderToken) refreshPreview();
-      }, 220);
-    });
-    footerLbl.appendChild(footerInp);
-    extraBody.appendChild(footerLbl);
-
-    const eraLbl = el('label', 'field', 'Era badge (optional)');
-    const eraInp = document.createElement('input');
-    eraInp.type = 'text';
-    eraInp.maxLength = 24;
-    eraInp.placeholder = 'e.g. Comeback, Encore, Tour';
-    eraInp.value = settings.cardEraBadge || '';
-    let eraTimer = null;
-    eraInp.addEventListener('input', () => {
-      const val = normalizeEraBadge(eraInp.value);
-      patchSettings({ cardEraBadge: val });
-      if (eraTimer) cancelTimer(eraTimer);
-      eraTimer = trackTimeout(() => {
-        eraTimer = null;
-        if (token === renderToken) refreshPreview();
-      }, 220);
-    });
-    eraLbl.appendChild(eraInp);
-    extraBody.appendChild(eraLbl);
-
-    const frameLbl = el('label', 'field', 'Frame accent');
-    const frameSel = document.createElement('select');
-    for (const [val, label] of [
-      ['none', 'None'],
-      ['thin', 'Thin border'],
-      ['double', 'Double hairline'],
-      ['glow', 'Soft glow'],
-    ]) {
-      frameSel.appendChild(new Option(label, val));
-    }
-    frameSel.value = normalizeAccentFrame(settings.cardAccentFrame);
-    frameSel.addEventListener('change', () => {
-      patchSettings({ cardAccentFrame: frameSel.value });
-      if (token === renderToken) refreshPreview();
-    });
-    frameLbl.appendChild(frameSel);
-    if (!isLook) extraBody.appendChild(frameLbl);
-
-    const wmLabel = settings.handle
-      ? `Subtle @${settings.handle.replace(/^@/, '')} watermark`
-      : 'Subtle @handle watermark (set handle in Settings)';
-    if (!isLook) extraBody.appendChild(toggle('cardWatermark', wmLabel));
-    extraBody.appendChild(toggle('showVideoUrlOnCard', 'Show YouTube link on card'));
-    extraDetails.appendChild(extraBody);
-    ctrl.appendChild(extraDetails);
-
-    // Quick member order strip right beside the live preview
-    if (session.order.length > 1) {
-      const ordWrap = el('div', 'field');
-      ordWrap.appendChild(el('span', 'muted', 'Quick order: drag a name to move it'));
-      const chips = el('div', 'order-chips');
-      session.order.forEach((mid, idx) => {
-        const m = session.members[mid];
-        if (!m) return;
-        const chip = el('span', 'order-chip');
-        chip.dataset.id = mid;
-        const left = el('button', 'chip-arrow', '←');
-        left.type = 'button';
-        left.disabled = idx === 0;
-        left.title = `Move ${m.name} left`;
-        left.addEventListener('click', () => {
-          if (idx <= 0) return;
-          pushUndo(`Move ${m.name}`, session);
-          [session.order[idx - 1], session.order[idx]] = [session.order[idx], session.order[idx - 1]];
-          scheduleSave();
-          renderActiveTab();
-        });
-        const right = el('button', 'chip-arrow', '→');
-        right.type = 'button';
-        right.disabled = idx === session.order.length - 1;
-        right.title = `Move ${m.name} right`;
-        right.addEventListener('click', () => {
-          if (idx >= session.order.length - 1) return;
-          pushUndo(`Move ${m.name}`, session);
-          [session.order[idx], session.order[idx + 1]] = [session.order[idx + 1], session.order[idx]];
-          scheduleSave();
-          renderActiveTab();
-        });
-        chip.append(left, el('span', 'chip-idx', String(idx + 1)), el('span', '', m.name), right);
-        chips.appendChild(chip);
-      });
-      makeSortable(chips, (ids, movedId) => {
-        pushUndo(`Move ${session.members[movedId] ? session.members[movedId].name : 'member'}`, session);
-        session.order = reorderIds(session.order, ids);
-        scheduleSave();
-        renderActiveTab();
-      });
-      ordWrap.appendChild(chips);
-      const isRanked = settings.cardLayout === 'tierlist' || (RANKED_LAYOUTS.includes(settings.cardLayout) && !isSolo && settings.showScores);
-      if (isRanked) ordWrap.appendChild(el('span', 'muted', 'This card goes by score, so your order only settles ties.'));
-      ctrl.appendChild(ordWrap);
-    }
-
-    addDivider();
-    addSectionLabel('Actions');
-
-    const actRow = el('div', 'row');
-    const copyBtn = el('button', 'btn primary', 'Copy PNG');
-    copyBtn.type = 'button';
-    const dlBtn = el('button', 'btn', 'Save PNG');
-    dlBtn.type = 'button';
-    const copyTxtBtn = el('button', 'btn', 'Copy Text');
-    copyTxtBtn.type = 'button';
-    copyTxtBtn.title = 'Copy a Markdown-formatted text summary of this session';
-
-    // The preview is drawn at normal size to stay quick
-    const renderActiveCard = ({ soloId = soloMemberId, preview = false } = {}) => {
-      const r = getRosterById(session.groupId);
-      if (isLook) return renderLookCard(session, settings, r ? r.name : '', { scale: isSharp && !preview ? 2 : 1, soloId });
-      return settings.cardLayout === 'tierlist'
-        ? renderTierListCard(session, settings, r ? r.name : '')
-        : renderCard(session, settings, r ? r.name : '');
-    };
-
-    const getFilename = (memberName) => {
-      const r = getRosterById(session.groupId);
-      const shape = settings.cardAspect.replace(':', 'x');
-      const layoutTag = settings.cardLayout === 'tierlist' ? 'tierlist' : isLook ? [settings.cardLayout, hasSizes && isSharp && 'big', isSolo && (memberName || (session.members[soloMemberId] || {}).name), settings.cardLayout !== 'frames' && shape].filter(Boolean).join('_') : shape;
-      const base = [r ? r.name : 'kpop', session.meta && session.meta.song, outfitLabel(session), session.meta && session.meta.date, layoutTag].filter(Boolean).join('_');
-      return `${sanitizeFilename(base)}.png`;
-    };
-
-    dlBtn.addEventListener('click', async () => {
-      try {
-        const folder = await openDestination();
-        const canvas = await renderActiveCard();
-        const blob = await canvasToBlob(canvas, 'image/png', 1);
-        logStatus(`Saved the card to ${await saveFile(folder, blob, getFilename())}.`, 'ok');
-      } catch (err) {
-        logStatus(`Save failed: ${err.message}`, 'err');
-      }
-    });
-
-    copyTxtBtn.addEventListener('click', () => {
-      const r = getRosterById(session.groupId);
-      const text = buildTextSummary(session, r ? r.name : '', settings);
-      const win = isPopoutOpen() ? popoutWindow : window;
-      if (win.navigator.clipboard && typeof win.navigator.clipboard.writeText === 'function') {
-        win.navigator.clipboard.writeText(text)
-          .then(() => logStatus('Copied text summary to clipboard.', 'ok'))
-          .catch((err) => logStatus(`Copy text failed: ${err.message}`, 'err'));
-      } else {
-        logStatus('Clipboard text API unavailable in this browser.', 'warn');
-      }
-    });
-
-    copyBtn.addEventListener('click', () => {
-      // Pass blob promise synchronously inside click gesture for Safari/Firefox/Chrome compatibility
-      const blobPromise = renderActiveCard().then((canvas) =>
-        canvasToBlob(canvas, 'image/png', 1)
-      );
-      // Copying only works from the window that has focus
-      const win = isPopoutOpen() ? popoutWindow : window;
-      if (win.navigator.clipboard && typeof win.ClipboardItem === 'function') {
-        win.navigator.clipboard
-          .write([new win.ClipboardItem({ 'image/png': blobPromise })])
-          .then(() => logStatus('Copied PNG card to clipboard.', 'ok'))
-          .catch(async (err) => {
-            logStatus(`Clipboard copy failed (${err.message}); downloading instead.`, 'warn');
-            try {
-              downloadBlob(await blobPromise, getFilename());
-            } catch (e2) {
-              logStatus(`Download fallback failed: ${e2.message}`, 'err');
-            }
-          });
-      } else {
-        logStatus('ClipboardItem unavailable; downloading instead.', 'warn');
-        blobPromise
-          .then((b) => downloadBlob(b, getFilename()))
-          .catch((e2) => logStatus(`Download failed: ${e2.message}`, 'err'));
-      }
-    });
-
-    const buildExportJsonBlob = async (sess) => {
-      const r = getRosterById(sess.groupId);
-      const groupName = r ? r.name : '';
-      const members = [];
-      for (let idx = 0; idx < sess.order.length; idx++) {
-        const mid = sess.order[idx];
-        const m = sess.members[mid];
-        if (!m) continue;
-        const rec = m.frameId ? await SessionStore.getFrame(m.frameId) : null;
-        const t = rec && Number.isFinite(rec.time) ? Number(rec.time.toFixed(3)) : null;
-        const urlAt = t !== null && sess.videoId
-          ? `${watchUrl(sess.videoId)}&t=${Math.floor(t)}s`
-          : '';
-        members.push({
-          index: idx + 1,
-          memberId: mid,
-          name: m.name,
-          score: m.score,
-          favorite: Boolean(m.favorite),
-          tier: scoreToTier(m.score),
-          tags: Array.isArray(m.tags) ? m.tags : [],
-          notes: m.note || '',
-          crop: m.crop || null,
-          frameId: m.frameId || '',
-          originalFrameId: m.originalFrameId || '',
-          enhanced: Boolean(rec && rec.info && rec.info.enhanced),
-          time: t,
-          timestamp: t !== null ? formatTime(t) : '',
-          videoUrlAtTime: urlAt,
-        });
-      }
-      const staging = [];
-      for (const st of (Array.isArray(sess.staging) ? sess.staging : [])) {
-        if (!st || !st.frameId) continue;
-        const rec = await SessionStore.getFrame(st.frameId);
-        const rawT = rec && Number.isFinite(rec.time) ? rec.time : (Number.isFinite(st.time) ? st.time : null);
-        const t = rawT !== null ? Number(rawT.toFixed(3)) : null;
-        staging.push({
-          frameId: st.frameId,
-          time: t,
-          timestamp: t !== null ? formatTime(t) : '',
-          videoUrlAtTime: t !== null && sess.videoId
-            ? `${watchUrl(sess.videoId)}&t=${Math.floor(t)}s`
-            : '',
-        });
-      }
-      const payload = {
-        schema: 'kfr-export/1',
-        exportedAt: new Date().toISOString(),
-        videoId: videoOf(sess.videoId),
-        outfit: outfitNumber(sess.videoId),
-        videoUrl: sess.videoId ? watchUrl(sess.videoId) : '',
-        group: groupName,
-        meta: sess.meta || {},
-        members,
-        staging,
-      };
-      const base = [groupName || 'kpop', sess.meta && sess.meta.song, outfitLabel(sess), sess.meta && sess.meta.date, 'data'].filter(Boolean).join('_');
-      return { blob: new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename: `${sanitizeFilename(base)}.json` };
-    };
-
-    const saveJsonBtn = el('button', 'btn sm', 'Save JSON');
-    saveJsonBtn.type = 'button';
-    saveJsonBtn.title = 'Save session data with per-photo video timestamps as JSON';
-    saveJsonBtn.addEventListener('click', async () => {
-      const sess = session;
-      if (!sess) return;
-      saveJsonBtn.disabled = true;
-      try {
-        const folder = await openDestination();
-        const { blob, filename } = await buildExportJsonBlob(sess);
-        const where = await saveFile(folder, blob, filename);
-        logStatus(`Saved timestamp data JSON to ${where}.`, 'ok');
-      } catch (err) {
-        logStatus(`Save JSON failed: ${err.message}`, 'err');
-      } finally {
-        if (saveJsonBtn.isConnected) saveJsonBtn.disabled = false;
-      }
-    });
-
-    const saveBundleBtn = el('button', 'btn sm', 'Save PNG + JSON');
-    saveBundleBtn.type = 'button';
-    saveBundleBtn.title = 'Save both the PNG card and matching timestamp JSON sidecar in one click';
-    saveBundleBtn.addEventListener('click', async () => {
-      const sess = session;
-      if (!sess) return;
-      saveBundleBtn.disabled = true;
-      try {
-        const folder = await openDestination();
-        const pngName = getFilename();
-        const jsonName = pngName.replace(/\.png$/i, '_data.json');
-        const canvas = await renderActiveCard();
-        const pngBlob = await canvasToBlob(canvas, 'image/png', 1);
-        const { blob: jsonBlob } = await buildExportJsonBlob(sess);
-        const w1 = await saveFile(folder, pngBlob, pngName);
-        await saveFile(folder, jsonBlob, jsonName);
-        logStatus(`Saved PNG + timestamp JSON to ${w1}.`, 'ok');
-        showDrawerToast('Saved PNG + JSON bundle.', 'info');
-      } catch (err) {
-        logStatus(`Save bundle failed: ${err.message}`, 'err');
-      } finally {
-        if (saveBundleBtn.isConnected) saveBundleBtn.disabled = false;
-      }
-    });
-
-    actRow.appendChild(copyBtn);
-    actRow.appendChild(dlBtn);
-    actRow.appendChild(copyTxtBtn);
-    actRow.appendChild(saveJsonBtn);
-    actRow.appendChild(saveBundleBtn);
-    ctrl.appendChild(actRow);
-    ctrl.appendChild(renderFolderRow(token));
-    ctrlCol.appendChild(ctrl);
-    ctrlCol.appendChild(renderEnhanceCard());
-
-    // Live preview (uses exact same renderer)
-    const prevCard = el('div', 'card');
-    prevCard.appendChild(el('strong', '', 'Preview'));
-    const statusTxt = el('div', 'muted', 'Rendering…');
-    prevCard.appendChild(statusTxt);
-    const previewActions = el('div', 'row');
-    previewActions.style.marginTop = '6px';
-    for (const [label, cls, targetBtn] of [
-      ['Copy PNG', 'btn sm primary', copyBtn],
-      ['Save PNG', 'btn sm', dlBtn],
-      ['Copy Text', 'btn sm', copyTxtBtn],
-    ]) {
-      const mirror = el('button', cls, label);
-      mirror.type = 'button';
-      mirror.addEventListener('click', () => targetBtn.click());
-      previewActions.appendChild(mirror);
-    }
-    const prevWrap = el('div', 'preview-sticky');
-    prevWrap.append(prevCard, previewActions);
-    previewCol.appendChild(prevWrap);
-
-    let prevSeq = 0;
-    const refreshPreview = () => {
-      const seq = ++prevSeq;
-      renderActiveCard({ preview: true })
-        .then((canvas) => {
-          if (token !== renderToken || seq !== prevSeq) return;
-          canvas.className = `preview-canvas ${settings.cardLayout === 'frames' ? 'is-tall' : ''}`;
-          clearChildren(prevCard);
-          prevCard.appendChild(el('strong', '', `Preview (${canvas.width * (isSharp ? 2 : 1)}×${canvas.height * (isSharp ? 2 : 1)})`));
-          prevCard.appendChild(canvas);
-        })
-        .catch((err) => {
-          if (token !== renderToken || seq !== prevSeq) return;
-          clearChildren(prevCard);
-          prevCard.appendChild(el('strong', '', 'Preview'));
-          prevCard.appendChild(el('div', 'muted', `Preview failed: ${err.message}`));
-          logStatus(`Preview failed: ${err.message}`, 'err');
-        });
-    };
-    refreshPreview();
-  }
-
-  // --- Tab: Settings & Backup ---
+  // --- Tab: Settings ---
   function makeCheckbox(label, checked, onChange) {
     const lbl = el('label', 'row');
     const cb = document.createElement('input');
@@ -12162,7 +5627,7 @@
         makeSelect('captureMaxWidth', 'Picture size'),
         makeSelect('autoDownload', 'Save new pictures to my folder', () => {
           if (settings.autoDownload === 'off') return;
-          // Start with the next capture, so turning this on doesn't save the whole Library
+          // Start with the next capture, so turning this on doesn't save every older one
           if (typeof GM_setValue === 'function') GM_setValue(GM_KEY_AUTO_DOWNLOADED, Date.now());
           logStatus('New captures will be saved by themselves.', 'info');
         }),
@@ -12213,83 +5678,9 @@
     return card;
   }
 
-  function renderTagsCard() {
-    const tags = settings.tags || DEFAULT_TAGS;
-    const save = (next) => {
-      settings.tags = next;
-      settings = RosterStore.saveSettings(settings);
-      renderActiveTab();
-    };
-    const row = el('div', 'row');
-    for (const tag of tags) {
-      const pill = el('button', 'tag-pill', `${tag} ×`);
-      pill.type = 'button';
-      pill.title = 'Remove from the list. Members who have it keep it.';
-      pill.addEventListener('click', () => save(tags.filter((t) => t !== tag)));
-      row.appendChild(pill);
-    }
-    const inp = document.createElement('input');
-    inp.type = 'text';
-    inp.className = 'tag-input';
-    inp.placeholder = '+ tag';
-    inp.addEventListener('keydown', (e) => {
-      const nextTag = inp.value.trim();
-      if (e.key !== 'Enter' || !nextTag) return;
-      e.preventDefault();
-      if (tags.some((t) => t.toLowerCase() === nextTag.toLowerCase())) {
-        logStatus('That tag is already in the list.', 'info');
-        return;
-      }
-      save([...tags, nextTag]);
-    });
-    row.appendChild(inp);
-    const card = makeCard('Tags', el('div', 'muted', 'The tags offered on every member. Click one to remove it.'), row);
-    if (settings.tags) {
-      const reset = el('button', 'btn sm', 'Reset to the built-in tags');
-      reset.type = 'button';
-      reset.addEventListener('click', () => save(null));
-      card.appendChild(reset);
-    }
-    return card;
-  }
-
-  function renderRatingCard() {
-    const cuts = settings.tierCuts || DEFAULT_TIER_CUTS;
-    const grid = el('div', 'grid-2');
-    for (const t of ['S', 'A', 'B', 'C']) {
-      const lbl = el('label', 'field', `${t} starts at`);
-      const inp = document.createElement('input');
-      inp.type = 'number';
-      inp.min = '1.5';
-      inp.max = '10';
-      inp.step = '0.5';
-      inp.value = String(cuts[t]);
-      inp.addEventListener('change', () => {
-        patchSettings({ tierCuts: normalizeTierCuts({ ...cuts, [t]: inp.value }) });
-        renderActiveTab();
-      });
-      lbl.appendChild(inp);
-      grid.appendChild(lbl);
-    }
-    const card = makeCard(
-      'Rating',
-      grid,
-      el('div', 'muted', 'Each starts below the one before it. Saved scores stay the same, and their tier letters follow these cutoffs.'),
-      makeCheckbox('Start new sessions with the whole group', settings.startWithRoster, (on) => patchSettings({ startWithRoster: on }))
-    );
-    if (settings.tierCuts) {
-      const reset = el('button', 'btn sm', 'Reset the cutoffs');
-      reset.type = 'button';
-      reset.addEventListener('click', () => {
-        patchSettings({ tierCuts: null });
-        renderActiveTab();
-      });
-      card.appendChild(reset);
-    }
-    return card;
-  }
-
   function renderSetupsCard() {
+    // Setups saved for a card's look belong to the app
+    const setups = settings.setups.map((x) => ({ name: x.name, values: pickSetupValues(x.values) })).filter((x) => Object.keys(x.values).length > 0);
     const list = el('div', 'split-col');
     const addRow = (setup, custom) => {
       const row = el('div', 'row-between');
@@ -12321,7 +5712,7 @@
       list.appendChild(row);
     };
     for (const setup of BUILT_IN_SETUPS) addRow(setup, false);
-    for (const setup of settings.setups) addRow(setup, true);
+    for (const setup of setups) addRow(setup, true);
 
     const inp = document.createElement('input');
     inp.type = 'text';
@@ -12345,7 +5736,7 @@
     });
     return makeCard(
       'Setups',
-      el('div', 'muted', 'Switch picture quality, burst and card look in one click.'),
+      el('div', 'muted', IN_APP ? 'Switch picture quality, burst and card look in one click.' : 'Switch picture quality and burst in one click.'),
       list,
       inp
     );
@@ -12355,19 +5746,9 @@
     const [leftCol, rightCol] = addSplit('even');
     const sCard = makeCard('Session details and hotkeys');
     sCard.appendChild(makeSelect('dateSource', 'Fill in the date from'));
+    sCard.appendChild(makeCheckbox('Start new sessions with the whole group', settings.startWithRoster, (on) => patchSettings({ startWithRoster: on })));
 
-    const handleLbl = el('label', 'field', 'Footer Handle (blank by default)');
-    const handleInp = document.createElement('input');
-    handleInp.type = 'text';
-    handleInp.value = settings.handle || '';
-    handleInp.addEventListener('input', () => {
-      settings.handle = handleInp.value.trim();
-      RosterStore.saveSettings(settings);
-    });
-    handleLbl.appendChild(handleInp);
-    sCard.appendChild(handleLbl);
-
-    sCard.appendChild(makeCheckbox('Delete older sessions automatically (never pinned or finalized ones)', settings.autoDeleteSessions, (on) => {
+    sCard.appendChild(makeCheckbox('Delete older sessions automatically, once the app has them', settings.autoDeleteSessions, (on) => {
       patchSettings({ autoDeleteSessions: on });
       renderActiveTab();
     }));
@@ -12409,14 +5790,8 @@
       makeSelect('frameStepFps', 'A frame step is'),
       makeCheckbox('Show messages on the video', settings.videoMessages, (on) => patchSettings({ videoMessages: on }))
     );
-    if (IN_APP) {
-      const lookCard = makeCard('Look', makeGrid(makeSelect('panelLook', 'Look', applyLook), makeSelect('logLevel', 'Messages at the bottom')), handleLbl);
-      leftCol.append(renderSetupsCard(), renderRatingCard(), renderFilesCard(token));
-      rightCol.append(lookCard, renderTagsCard(), renderAppBackupCard(token));
-      return;
-    }
-    leftCol.append(renderSetupsCard(), captureCard, renderRatingCard(), renderFilesCard(token), renderSaveCard(grid));
-    rightCol.append(renderMoveCard(), renderWindowCard(token), renderTagsCard());
+    leftCol.append(renderSetupsCard(), captureCard, renderSaveCard(grid), renderFilesCard(token));
+    rightCol.append(renderMoveCard(), renderStorageCard(token), renderWindowCard(token));
 
     // Hotkeys (collapsible disclosure to keep Settings compact)
     const hkDetails = document.createElement('details');
@@ -12511,7 +5886,6 @@
     hkBody.appendChild(mkHkRow('Toggle Drawer', settings.hotkeys.toggleDrawer));
     hkBody.appendChild(mkHkRow('Capture Staging', settings.hotkeys.captureStaging));
     hkBody.appendChild(mkHkRow('Burst', settings.hotkeys.burst));
-    hkBody.appendChild(mkHkRow('Rate view', settings.hotkeys.rate));
     hkBody.appendChild(mkHkRow('Back one frame', settings.hotkeys.stepBack));
     hkBody.appendChild(mkHkRow('Forward one frame', settings.hotkeys.stepForward));
 
@@ -12563,79 +5937,6 @@
     hkDetails.appendChild(hkBody);
     sCard.appendChild(hkDetails);
     rightCol.appendChild(sCard);
-
-    // Full backup export/import
-    const bCard = el('div', 'card');
-    bCard.appendChild(el('strong', '', 'Backup (Rosters + Sessions + Images)'));
-    bCard.appendChild(el('div', 'muted', 'IndexedDB lives under youtube.com storage. Export a backup before clearing site data.'));
-    const quotaEl = el('div', 'muted', '');
-    bCard.appendChild(quotaEl);
-    checkStorageQuota().then((est) => {
-      if (token !== renderToken || !est) return;
-      if (est.quota > 0) {
-        quotaEl.textContent = `Storage: ${formatBytes(est.usage)} / ${formatBytes(est.quota)} (${est.pct.toFixed(1)}%)`;
-        if (est.pct >= 80) quotaEl.style.color = 'var(--k-warn, #fde68a)';
-      } else {
-        quotaEl.textContent = `Storage used: ${formatBytes(est.usage)}`;
-      }
-    }).catch(() => {});
-    const bRow = el('div', 'row');
-    const expAll = el('button', 'btn sm primary', 'Export Backup');
-    expAll.type = 'button';
-    expAll.addEventListener('click', async () => {
-      try {
-        if (saveTimer !== null) {
-          cancelTimer(saveTimer);
-          saveTimer = null;
-        }
-        if (dirtySave && session) await saveSessionNow(false);
-        logStatus('Building backup JSON…', 'info');
-        const folder = await openDestination();
-        const data = await SessionStore.exportBackup(rosters, settings);
-        const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-        const where = await saveFile(folder, blob, `kpop-fit-rater-backup-${today()}.json`);
-        logStatus(`Backup saved to ${where} (${data.sessions.length} sessions, ${data.frames.length} images).`, 'ok');
-      } catch (err) {
-        logStatus(`Backup export failed: ${err.message}`, 'err');
-      }
-    });
-    const impAllInp = document.createElement('input');
-    impAllInp.type = 'file';
-    impAllInp.accept = '.json,application/json';
-    impAllInp.style.display = 'none';
-    impAllInp.addEventListener('change', async () => {
-      const file = impAllInp.files && impAllInp.files[0];
-      if (!file) return;
-      try {
-        const parsed = JSON.parse(await file.text());
-        const res = await SessionStore.importBackup(parsed);
-        rosters = RosterStore.getRosters();
-        settings = RosterStore.getSettings();
-        clearThumbCache();
-        await loadVideoSession(activeVideoId || pageVideoId, { skipFlush: true, latest: !activeVideoId });
-        logStatus(`Backup restored (${res.sessionCount} sessions, ${res.frameCount} images).`, 'ok');
-        renderActiveTab();
-      } catch (err) {
-        logStatus(`Backup import failed: ${err.message}`, 'err');
-      } finally {
-        impAllInp.value = '';
-      }
-    });
-    const impAll = el('button', 'btn sm', 'Import Backup');
-    impAll.type = 'button';
-    impAll.addEventListener('click', () => impAllInp.click());
-    const expPics = el('button', 'btn sm primary', 'Export All Pictures');
-    expPics.type = 'button';
-    expPics.title = 'Every saved picture, as full-size image files';
-    expPics.addEventListener('click', () => runSave(expPics, () =>
-      savePictures(() => loadCaptureRows(() => true), `kpop-fit-captures-${today()}`)
-    ));
-    bRow.appendChild(expAll);
-    bRow.appendChild(expPics);
-    bRow.appendChild(impAll);
-    bRow.appendChild(impAllInp);
-    bCard.appendChild(bRow);
-    leftCol.appendChild(bCard);
   }
 
   function renderActiveTab() {
@@ -12650,7 +5951,7 @@
     renderStatusBanner();
     renderPageBar();
     let view = activeTab;
-    if (activeTab === 'session') view = cropMemberId ? 'session:crop' : isRating() ? 'session:rate' : 'session';
+    if (IN_APP && activeTab === 'session') view = appSessionView();
     const oldStrip = bodyEl.querySelector('.staging-strip');
     const stripAt = oldStrip ? [oldStrip.scrollLeft, oldStrip.scrollTop] : [0, 0];
     const oldSplitCols = bodyEl.querySelectorAll('.session-split > .split-col');
@@ -12663,10 +5964,9 @@
     renderedView = view;
     clearChildren(bodyEl);
     if (activeTab === 'session') renderSessionTab(token);
-    else if (activeTab === 'sessions') renderSessionsTab(token);
     else if (activeTab === 'members') renderMembersTab(token);
-    else if (activeTab === 'library') renderLibraryTab(token);
-    else if (activeTab === 'export') renderExportTab(token);
+    else if (IN_APP) renderAppTab(token);
+    else if (activeTab === 'unsent') renderUnsentTab(token);
     else if (activeTab === 'settings') renderSettingsTab(token);
     const strip = bodyEl.querySelector('.staging-strip');
     if (strip) [strip.scrollLeft, strip.scrollTop] = stripAt;
@@ -12759,8 +6059,7 @@
   async function saveOpenSessionPackage() {
     const s = await savedOpenSession();
     const roster = getRosterById(s.groupId);
-    const ids = new Set(sessionFrameIds(s));
-    const captures = (await SessionStore.listCaptures()).filter((f) => ids.has(f.id));
+    const captures = await capturesOf([s]);
     const name = ['fit-rater', roster && roster.name, s.meta.song, outfitLabel(s), s.meta.date || today()].filter(Boolean).join('_');
     const { where } = await savePackages([s], captures, name, false);
     logStatus(`Package saved to ${where}. Open it in the Fit Rater app.`, 'ok');
@@ -12840,22 +6139,52 @@
     return (typeof GM_getValue === 'function' && GM_getValue(GM_KEY_SENT, null)) || {};
   }
 
-  function rememberSent(sessions) {
+  // Up to 2.12.0 a record was only the revision
+  function isSent(s) {
+    const was = readSent()[s.videoId];
+    if (typeof was === 'number') return was === s.revision;
+    return Boolean(was) && was.revision === s.revision && was.startedAt === s.createdAt;
+  }
+
+  function rememberSent(sessions, captures) {
     if (typeof GM_setValue !== 'function') return;
     const sent = readSent();
-    for (const s of sessions) sent[s.videoId] = s.revision;
+    for (const { videoId, revision, createdAt } of sessions) {
+      const times = captures.filter((f) => f.videoId === videoId).map((f) => f.createdAt || 0);
+      sent[videoId] = { revision, startedAt: createdAt, photosUntil: Math.max(0, ...times) };
+    }
     GM_setValue(GM_KEY_SENT, sent);
+  }
+
+  // The app adds to the session it has, so a session that starts over for the same video gets
+  // the next outfit number instead of mixing with the one sent before
+  function unusedOutfitId(videoId) {
+    const numbers = Object.keys(readSent()).filter((id) => videoOf(id) === videoOf(videoId)).map(outfitNumber);
+    return numbers.length > 0 ? outfitId(videoId, Math.max(...numbers) + 1) : videoId;
+  }
+
+  // The photos to send with these sessions. Kept captures that no session uses go along once.
+  async function capturesOf(sessions) {
+    const sent = readSent();
+    const ids = new Set(sessions.flatMap(sessionFrameIds));
+    const until = new Map(sessions.map((s) => [s.videoId, (sent[s.videoId] && sent[s.videoId].photosUntil) || 0]));
+    return (await SessionStore.listCaptures()).filter((f) =>
+      ids.has(f.id) || (isKeptFrameId(f.id) && until.has(f.videoId) && f.createdAt > until.get(f.videoId)));
+  }
+
+  async function sendAndRemember(sessions, opts) {
+    const captures = await capturesOf(sessions);
+    const res = await sendSessions(sessions, captures, opts);
+    if (res.missingSessions + res.missingPhotos > 0) throw new Error(`The app is missing ${res.missingPhotos} photos. Try again.`);
+    rememberSent(sessions, captures);
+    return res;
   }
 
   async function sendOpenSession() {
     const s = await savedOpenSession();
     const others = [...movedInto].filter((id) => id !== s.videoId);
     const sessions = [s, ...(await SessionStore.listSessions()).filter((x) => others.includes(x.videoId))];
-    const ids = new Set(sessions.flatMap(sessionFrameIds));
-    const captures = (await SessionStore.listCaptures()).filter((f) => ids.has(f.id));
-    const res = await sendSessions(sessions, captures, {});
-    if (res.missingSessions + res.missingPhotos > 0) throw new Error(`The app is missing ${res.missingPhotos} photos. Try again.`);
-    rememberSent(sessions);
+    const res = await sendAndRemember(sessions, {});
     others.forEach((id) => movedInto.delete(id));
     return res;
   }
@@ -12875,7 +6204,7 @@
         sendAgain = false;
         autoSendSoon();
       }
-      if (drawerOpen && activeTab === 'session' && !cropMemberId && !isRating() && !isTypingInDrawer()) renderActiveTab();
+      if (drawerOpen && (activeTab === 'session' || activeTab === 'unsent') && !isTypingInDrawer()) renderActiveTab();
     }
   }
 
@@ -12885,7 +6214,7 @@
     if (autoSendTimer !== null) cancelTimer(autoSendTimer);
     autoSendTimer = trackTimeout(() => {
       autoSendTimer = null;
-      if (!session || !appIsOpen() || readSent()[session.videoId] === session.revision) return;
+      if (!session || !appIsOpen() || isSent(session)) return;
       runSend(sendOpenSession).catch((err) => logStatus(`Not sent to the app: ${err.message}`, 'warn'));
     }, 1000);
   }
@@ -12905,7 +6234,7 @@
   }
 
   function renderSendCard() {
-    const current = readSent()[session.videoId] === session.revision && !dirtySave;
+    const current = isSent(session) && !dirtySave;
     const sendBtn = el('button', 'btn sm primary', 'Send to app');
     sendBtn.type = 'button';
     sendBtn.disabled = sending;
@@ -12926,7 +6255,7 @@
       'Fit Rater app',
       row,
       el('div', 'muted', current ? 'The app has everything in this session.' : 'Some changes here haven’t been sent to the app.'),
-      makeCheckbox('While the app is open, send changes by themselves', settings.autoSend, (on) => {
+      makeCheckbox('Send changes while the app is open', settings.autoSend, (on) => {
         patchSettings({ autoSend: on });
         autoSendSoon();
       })
@@ -12949,7 +6278,7 @@
         if (res.missingSessions + res.missingPhotos > 0) {
           throw new Error(`The app is missing ${res.missingSessions} sessions and ${res.missingPhotos} photos. Try again.`);
         }
-        rememberSent(sessions);
+        rememberSent(sessions, captures);
         logStatus(`The app has all ${sessions.length} sessions and ${captures.length} photos.`, 'ok');
       });
     }));
@@ -12965,7 +6294,131 @@
     );
   }
 
-  /* __KFR_APP_ONLY__ The app's build puts app/app.js here. */
+  // --- Tab: To send (sessions the app doesn't have yet, or only in an older version) ---
+  function sessionName(s) {
+    const roster = getRosterById(s.groupId);
+    return [roster && roster.name, s.meta.song, outfitLabel(s)].filter(Boolean).join(' – ') || s.meta.videoTitle || videoOf(s.videoId);
+  }
+
+  function renderUnsentTab(token) {
+    const card = makeCard('To send');
+    const note = el('div', 'muted', 'Loading…');
+    card.appendChild(note);
+    bodyEl.appendChild(card);
+    savedSessions().then((all) => {
+      if (token !== renderToken) return;
+      const unsent = all.filter((s) => !isSent(s));
+      if (unsent.length === 0) {
+        note.textContent = all.length > 0
+          ? 'The app has every session from here.'
+          : 'Nothing captured yet. Sessions show up here until the app has them.';
+        return;
+      }
+      note.textContent = `The app doesn't have the latest version of ${unsent.length === 1 ? 'this session' : `these ${unsent.length} sessions`}.`;
+      const sendBtn = el('button', 'btn sm primary', unsent.length === 1 ? 'Send to app' : 'Send all to app');
+      sendBtn.type = 'button';
+      sendBtn.disabled = sending;
+      sendBtn.addEventListener('click', () => withButton(sendBtn, 'Sending…', async () => {
+        openAppWindow();
+        await runSend(async () => {
+          const { photosSent } = await sendAndRemember(unsent, {
+            onProgress: (n, of) => { sendBtn.textContent = `Sending ${n} of ${of}…`; },
+          });
+          logStatus(`The app has ${unsent.length === 1 ? 'the session' : `all ${unsent.length} sessions`} (${photosSent} new photo${photosSent === 1 ? '' : 's'}).`, 'ok');
+        });
+      }));
+      card.appendChild(sendBtn);
+      for (const s of unsent) card.appendChild(renderUnsentRow(s));
+    }).catch((err) => {
+      if (token === renderToken) note.textContent = `Could not read the sessions: ${err.message}`;
+    });
+  }
+
+  function renderUnsentRow(s) {
+    const row = el('div', 'row-between unsent-row');
+    const photos = sessionFrameIds(s).length;
+    const text = el('div', '');
+    text.appendChild(el('strong', '', sessionName(s)));
+    text.appendChild(el('div', 'muted', [s.meta.show, s.meta.date, `${photos} photo${photos === 1 ? '' : 's'}`].filter(Boolean).join(' · ')));
+    const buttons = el('div', 'row');
+    const openBtn = el('button', 'btn sm', 'Open');
+    openBtn.type = 'button';
+    openBtn.addEventListener('click', () => {
+      activeTab = 'session';
+      if (session && session.videoId === s.videoId) renderActiveTab();
+      else loadVideoSession(s.videoId);
+    });
+    const delBtn = el('button', 'btn sm danger', 'Delete');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', () => armInlineConfirm(`del-unsent-${s.videoId}`, delBtn, 'Delete for good?', () => withButton(delBtn, 'Deleting…', async () => {
+      const ids = sessionFrameIds(s);
+      await removeSessions([s.videoId], (id) => ids.includes(id));
+      logStatus(`Deleted ${sessionName(s)}.`, 'info');
+      renderActiveTab();
+    })));
+    buttons.append(openBtn, delBtn);
+    row.append(text, buttons);
+    return row;
+  }
+
+  // Deletes sessions, and the photos `mayGo` allows that no other session or undo step uses
+  async function removeSessions(videoIds, mayGo) {
+    if (session && videoIds.includes(session.videoId)) {
+      if (dirtySave) await saveSessionNow(false);
+      await loadVideoSession('', { skipFlush: true }); // Close it, so nothing saves it again
+      activeTab = 'unsent';
+    }
+    for (const id of videoIds) await SessionStore.deleteSession(id);
+    const used = new Set([...(await SessionStore.listSessions()).flatMap(sessionFrameIds), ...sessionFrameIds(session), ...collectUndoFrameIds()]);
+    for (const burst of pendingBursts) for (const shot of burst.shots) used.add(shot.frameRecord.id);
+    const ids = (await SessionStore.listAllFrameIds()).filter((id) => mayGo(id) && !used.has(id));
+    await SessionStore.deleteFrames(ids);
+    revokeThumbIds(ids);
+    return ids.length;
+  }
+
+  // Asks the app what it really holds, and deletes only that. The open session stays.
+  async function deleteWhatAppHas() {
+    const sessions = (await savedSessions()).filter((s) => isSent(s) && !(session && session.videoId === s.videoId));
+    const photoIds = await SessionStore.listAllFrameIds();
+    await askApp('hello', {}, APP_ANSWER_MS);
+    const held = await askApp('check', { sessionIds: sessions.map((s) => s.videoId), photoIds }, APP_ANSWER_MS);
+    appWindow.postMessage({ type: 'kfr-done' }, APP_ORIGIN);
+    const missing = new Set([...held.missingSessions, ...held.missingPhotos]);
+    const done = sessions.filter((s) => !missing.has(s.videoId) && !sessionFrameIds(s).some((id) => missing.has(id)));
+    const photos = await removeSessions(done.map((s) => s.videoId), (id) => !missing.has(id));
+    logStatus(`Deleted ${done.length} session${done.length === 1 ? '' : 's'} and ${photos} photo${photos === 1 ? '' : 's'} from YouTube. The app still has them.`, 'ok');
+  }
+
+  function renderStorageCard(token) {
+    const usage = el('div', 'muted', '');
+    checkStorageQuota().then((est) => {
+      if (token === renderToken && est) usage.textContent = `Storage used on YouTube: ${formatBytes(est.usage)}.`;
+    }).catch(() => {});
+    const clearBtn = el('button', 'btn sm danger', 'Delete what the app has');
+    clearBtn.type = 'button';
+    clearBtn.addEventListener('click', () => armInlineConfirm('delete-sent', clearBtn, 'Delete them from YouTube?', () => withButton(clearBtn, 'Deleting…', async () => {
+      if (sending) throw new Error('A send is still running. Try again in a moment.');
+      openAppWindow();
+      await runSend(deleteWhatAppHas);
+      renderActiveTab();
+    })));
+    const picsBtn = el('button', 'btn sm', 'Export all pictures');
+    picsBtn.type = 'button';
+    picsBtn.title = 'Every picture saved here, as full-size image files';
+    picsBtn.addEventListener('click', () => runSave(picsBtn, () =>
+      savePictures(() => loadCaptureRows(() => true), `kpop-fit-captures-${today()}`)));
+    const row = el('div', 'row');
+    row.append(clearBtn, picsBtn);
+    return makeCard(
+      'Storage',
+      usage,
+      row,
+      el('div', 'muted', 'Your captures stay here after they are sent. Deleting them removes only the copies the app says it has, never the open session.')
+    );
+  }
+
+  /* __KFR_APP_ONLY__ The app's build puts the rest of app/ here. */
 
   // --- Wire UI Events ---
   addListener(pillBtn, 'click', () => toggleDrawer(true));
@@ -13036,29 +6489,15 @@
       return;
     }
     if (event.repeat) return;
-    if (handleRateKeys(event) || handlePickKeys(event) || handleCropKeys(event)) return;
-    if (matchesHotkey(event, settings.hotkeys.rate) && session) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (isRating() && drawerOpen && activeTab === 'session') closeRate();
-      else openRate();
-      return;
-    }
-
+    if (IN_APP && handleAppKeys(event)) return;
+    if (handlePickKeys(event)) return;
     if (event.code === 'Escape' && drawerOpen) {
       // Yield Escape to higher-z-index modals (e.g. GatKam Control Center)
       if (!isPopoutOpen() && document.querySelector('#gatkam-menu.gatkam-menu-open')) return;
       event.preventDefault();
       event.stopPropagation();
-      if (cropMemberId) {
-        cropMemberId = '';
-        renderActiveTab();
-      } else if (openTagDropdownId) {
-        openTagDropdownId = '';
-        renderActiveTab();
-      } else {
-        toggleDrawer(false);
-      }
+      if (IN_APP) closeTopAppView();
+      else toggleDrawer(false);
       return;
     }
 
