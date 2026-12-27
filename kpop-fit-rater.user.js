@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      3.1.0
+// @version      4.0.0
 // @description  Captures K-pop stage outfits from YouTube: detects the song, group and show, grabs photos, sorts them to members and sends them to the Fit Rater app.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '3.1.0'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '4.0.0'; // Shown in the panel; keep in step with @version
   const IN_APP = false; // The Fit Rater app is built from this file, with this set to true
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
@@ -906,6 +906,7 @@
     if (!Array.isArray(s.staging)) s.staging = [];
     if (!s.createdAt) s.createdAt = Date.now();
     if (!s.updatedAt) s.updatedAt = s.createdAt;
+    if (IN_APP) tidyPictures(s);
     return s;
   }
 
@@ -1086,15 +1087,7 @@
   function findOrphanFrameIds(sessions, allFrameIds, protectedFrameIds) {
     const referenced = new Set(protectedFrameIds || []);
     for (const s of sessions) {
-      for (const m of activeSessionMembers(s)) {
-        if (m && m.frameId) referenced.add(m.frameId);
-        if (m && m.originalFrameId) referenced.add(m.originalFrameId);
-      }
-      if (Array.isArray(s.staging)) {
-        for (const item of s.staging) {
-          if (item && item.frameId) referenced.add(item.frameId);
-        }
-      }
+      for (const id of sessionFrameIds(s)) referenced.add(id);
     }
     return allFrameIds.filter((id) => !referenced.has(id));
   }
@@ -1116,7 +1109,9 @@
     const info = frame.info || {};
     const meta = (session && session.meta) || {};
     const activeMembers = activeSessionMembers(session);
-    const member = activeMembers.find((m) => m && m.frameId === frame.id) || null;
+    // The app can give a member several pictures, and has piles for the group and for skipped ones
+    const sorted = ((session && session.sorted) || []).find((x) => x && x.frameId === frame.id);
+    const member = (sorted ? session.members[sorted.to] : activeMembers.find((m) => m && m.frameId === frame.id)) || null;
     const staged = Boolean(session && Array.isArray(session.staging) && session.staging.some((x) => x && x.frameId === frame.id));
     const rated = member || info;
     const score = typeof rated.score === 'number' ? rated.score : null;
@@ -1137,14 +1132,14 @@
       song: meta.song || info.song || '',
       show: meta.show || info.show || '',
       date: meta.date || info.date || '',
-      member: (member && member.name) || info.member || '',
-      place: member ? 'member' : staged ? 'staging' : 'library',
+      member: (member && member.name) || (sorted && sorted.to === 'group' ? 'Group' : info.member) || '',
+      place: member ? 'member' : sorted ? sorted.to : staged ? 'staging' : 'library',
       score,
       tier: score === null ? '' : scoreToTier(score),
       tags: renameTags(rated.tags),
       note: rated.note || '',
       favorite: Boolean(rated.favorite),
-      crop: rated.crop ? { ...rated.crop } : null,
+      crop: sorted ? ((session.crops || {})[frame.id] || null) : rated.crop ? { ...rated.crop } : null,
     };
   }
 
@@ -1241,9 +1236,10 @@
     'schemaVersion', 'poppedOut', 'popoutPlace', 'keepAllCaptures', 'autoDeleteSessions', 'maxSessions', 'autoDownload', 'autoSend',
   ];
 
-  // Every picture a session refers to
+  // Every picture a session refers to, with the ones the app added
   function sessionFrameIds(s) {
-    const ids = [];
+    const ids = Object.values((s && s.originals) || {});
+    for (const x of (s && s.sorted) || []) if (x) ids.push(x.frameId);
     for (const m of Object.values((s && s.members) || {})) if (m) ids.push(m.frameId, m.originalFrameId);
     for (const item of (s && s.staging) || []) if (item) ids.push(item.frameId);
     return [...new Set(ids.filter(Boolean))];
@@ -2023,7 +2019,8 @@
   let conflictWarning = '';
   let navRetryTimer = null;
   const undoStack = [];
-  const scrollByView = new Map(); // Scroll position per tab, with the cropper as its own view
+  const UNDO_STEPS = IN_APP ? 200 : 25;
+  const scrollByView = new Map(); // Scroll position per tab
   let sessionSplitScroll = [0, 0];
   let renderedView = '';
   const thumbUrlCache = new Map();
@@ -2088,7 +2085,7 @@
 
   function pushUndo(label, snapshot) {
     undoStack.push({ label, snapshot: JSON.stringify(snapshot) });
-    if (undoStack.length > 25) undoStack.shift();
+    if (undoStack.length > UNDO_STEPS) undoStack.shift();
     updateUndoButton();
   }
 
@@ -2097,7 +2094,7 @@
     const top = undoStack[undoStack.length - 1];
     if (top && top.key === key) return;
     undoStack.push({ key, label, snapshot: JSON.stringify(session) });
-    if (undoStack.length > 25) undoStack.shift();
+    if (undoStack.length > UNDO_STEPS) undoStack.shift();
     updateUndoButton();
   }
 
@@ -2419,7 +2416,7 @@
         Object.assign(parsed, chooseDate(parsed, meta.uploadDate, settings.dateSource));
         const changed = applyDetectedMeta(parsed, meta.title);
         if (changed) scheduleSave();
-        if ((changed || !shown) && activeTab === 'session' && !isTypingInDrawer()) {
+        if ((changed || !shown) && activeTab === (IN_APP ? 'stage' : 'session') && !isTypingInDrawer()) {
           renderActiveTab();
         }
         shown = true;
@@ -2940,7 +2937,6 @@
       logStatus(stagingFullMessage(), 'warn');
     }
     session.members[memberId].frameId = '';
-    if (IN_APP) closeCropper(memberId);
     scheduleSave();
     renderActiveTab();
   }
@@ -2953,7 +2949,6 @@
     if (!fid) return;
     const name = member.name || 'member';
     member.frameId = '';
-    if (IN_APP) closeCropper(memberId);
     const stillUsedInCurrent =
       activeSessionMembers(session).some((m) => m.frameId === fid) ||
       (Array.isArray(session.staging) && session.staging.some((x) => x.frameId === fid));
@@ -3131,14 +3126,9 @@
     return card;
   }
 
-  // The app's cropper and rate view take over the Session tab while they're open
-  function isAppViewOpen() {
-    return IN_APP && Boolean(cropMemberId || isRating());
-  }
-
   // Keys that apply to what is picked in the panel: a burst, or a selected staged picture
   function handlePickKeys(event) {
-    const visible = drawerOpen && activeTab === 'session' && session && !isAppViewOpen() &&
+    const visible = drawerOpen && activeTab === 'session' && session &&
       (isPopoutOpen() || !document.fullscreenElement);
     if (!visible || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
     const burst = pendingBurst();
@@ -3706,11 +3696,11 @@
     .drawer.look .brand { white-space: nowrap; }
     .drawer.look .top-bar .row { flex-wrap: nowrap; }
     .drawer.look .top-bar .btn { white-space: nowrap; }
-    .drawer.look :is(.brand, .kpi-val) { color: var(--k-ink); }
-    .drawer.look :is(.muted, .version, .tab-btn, .sub-tab, label.field, .export-sec-label, .kpi-lbl, .hex-readout, .stat-num, .rate-progress, .cmp-empty, .log-info) { color: var(--k-sub); }
-    .drawer.look :is(.tab-btn, .sub-tab):hover { color: var(--k-ink); background: transparent; }
+    .drawer.look .brand { color: var(--k-ink); }
+    .drawer.look :is(.muted, .version, .tab-btn, label.field, .log-info) { color: var(--k-sub); }
+    .drawer.look .tab-btn:hover { color: var(--k-ink); background: transparent; }
     .drawer.look .tab-btn.active { color: var(--k-ink); border-bottom-color: var(--k-accent); }
-    .drawer.look :is(.card, .kpi-card, .cmp-hdr, .cmp-tile, .best-tile, .library-item, .stage-item, .crop-wrap, .kfr-details, .member-card, .sub-tabs, .order-chip, .tag-dropdown-menu) {
+    .drawer.look :is(.card, .stage-item, .kfr-details, .member-card) {
       background: var(--k-surface); color: var(--k-ink); border-color: var(--k-line); border-radius: var(--k-radius); box-shadow: none;
     }
     .drawer.look :is(input[type="text"], input[type="number"], select, textarea) {
@@ -3718,30 +3708,30 @@
     }
     .drawer.look ::placeholder { color: var(--k-sub); opacity: 1; }
     .drawer.look input[type="checkbox"] { accent-color: var(--k-accent); }
-    .drawer.look :is(.btn, .tag-pill, .cmp-chip) { background: var(--k-btn); color: var(--k-ink); border-color: transparent; border-radius: var(--k-radius); }
-    .drawer.look :is(.btn, .tag-pill, .cmp-chip, .library-item, .stage-item, .kpi-card):hover { border-color: var(--k-edge); }
+    .drawer.look .btn { background: var(--k-btn); color: var(--k-ink); border-color: transparent; border-radius: var(--k-radius); }
+    .drawer.look :is(.btn, .stage-item):hover { border-color: var(--k-edge); }
     .drawer.look .btn.primary, .drawer.look .btn.primary:hover { background: var(--k-strong); color: var(--k-on-strong); }
-    .drawer.look :is(.btn.active, .tag-pill.selected, .cmp-chip.active, .sub-tab.active, .tag-dropdown-item.selected) {
+    .drawer.look .btn.active {
       background: var(--k-accent); color: var(--k-on-accent); border-color: transparent; border-radius: var(--k-radius);
     }
     .drawer.look .btn.danger { color: var(--k-err); }
     .drawer.look .btn.gold { color: var(--k-warn); }
-    .drawer.look :is(.kfr-details > summary, .chip-arrow, .chip-idx, .folder-name, .rate-score) { color: var(--k-ink); }
+    .drawer.look :is(.kfr-details > summary, .folder-name) { color: var(--k-ink); }
     .drawer.look .kfr-details > summary::before { color: var(--k-sub); }
-    .drawer.look :is(.thumb-box, .stage-thumb-wrap, .best-thumb, .cmp-thumb, .library-item img, .rate-photo, .burst-big) { background: var(--k-photo); color: var(--k-sub); border-color: var(--k-line); }
+    .drawer.look :is(.thumb-box, .stage-thumb-wrap, .burst-big) { background: var(--k-photo); color: var(--k-sub); border-color: var(--k-line); }
     .drawer.look .thumb-box { border-radius: var(--k-radius); }
     .drawer.look .stage-item.selected { border-color: var(--k-accent); }
     .drawer.look .status-log { background: var(--k-surface); border-top-color: var(--k-line); }
-    .drawer.look :is(.log-ok, .delta-pill.delta-up) { color: var(--k-ok); }
+    .drawer.look .log-ok { color: var(--k-ok); }
     .drawer.look .log-warn { color: var(--k-warn); }
-    .drawer.look :is(.log-err, .delta-pill.delta-down) { color: var(--k-err); }
-    .drawer.look :is(.badge:not(.sharp, .dup), .tier-pill, .delta-pill) { background: var(--k-btn); color: var(--k-ink); border: 1px solid var(--k-edge); }
+    .drawer.look .log-err { color: var(--k-err); }
+    .drawer.look .badge:not(.sharp, .dup) { background: var(--k-btn); color: var(--k-ink); border: 1px solid var(--k-edge); }
     .drawer.look .banner { background: var(--k-btn); color: var(--k-ink); border-bottom-color: var(--k-line); }
     .drawer.look .banner .btn { background: var(--k-strong); color: var(--k-on-strong); }
     .drawer.look .toast-banner { background: var(--k-strong); color: var(--k-on-strong); border-color: transparent; }
     .drawer.look :is(button, input, select, textarea, summary, .stage-item):focus-visible { outline: 2px solid var(--k-ink); outline-offset: 2px; }
     .drawer.look .drop-over { outline-color: var(--k-accent); }
-    .drawer.look :is(.body, .split-col, .staging-strip, .status-log, .tag-dropdown-menu, .rate-members) { scrollbar-color: var(--k-edge) transparent; }
+    .drawer.look :is(.body, .split-col, .staging-strip, .status-log) { scrollbar-color: var(--k-edge) transparent; }
     .drawer.look :is(.member-card, .member-card:hover) { border-left-width: 1px; border-color: var(--k-line); }
 
     /* Lookbook: hairlines and big serif lettering instead of boxes */
@@ -3750,26 +3740,22 @@
     .drawer.look-lookbook :is(.card, .member-card) { border-width: 1px 0 0; border-color: var(--k-ink); padding-left: 0; padding-right: 0; }
 
     /* Photocards: a foil edge for S, silver for A */
-    .drawer.look-photocard { --k-foil: conic-gradient(from 210deg at 50% 45%, #ffd1ec, #fff6c9, #c4f5e6, #bcdcff, #e3caff, #ffd1ec, #fff6c9, #c4f5e6, #bcdcff, #ffd1ec); --k-silver: linear-gradient(135deg, #f7f9fc, #c3ccd8 30%, #ffffff 50%, #b9c3d1 72%, #eef2f7); }
-    .drawer.look-photocard :is(.brand, strong, .btn, .tab-btn, .tag-pill, .sub-tab, .kpi-val, .stat-head, label.field) { font-weight: 400; }
+    .drawer.look-photocard :is(.brand, strong, .btn, .tab-btn, label.field) { font-weight: 400; }
     .drawer.look-photocard .brand { font-size: 19px; }
-    .drawer.look-photocard .thumb-box { padding: 4px; border: 0; background: #ffffff; box-shadow: 0 2px 6px rgba(48, 66, 120, 0.25); border-radius: 7px; }
+    .drawer.look-photocard .thumb-box { padding: 4px; border: 0; box-shadow: 0 2px 6px rgba(48, 66, 120, 0.25); border-radius: 7px; }
     .drawer.look-photocard .thumb-box img { border-radius: 4px; }
 
     /* Music show: condensed italics and slanted keys */
     .drawer.look-musicshow .brand { font: italic 900 23px/1.1 var(--k-display); }
     .drawer.look-musicshow .version { font: 600 11px ${FONT_STACK}; }
-    .drawer.look-musicshow :is(.tab-btn, .btn, .sub-tab, .kpi-val, .cmp-chip, .tag-pill) { font-family: var(--k-display); font-weight: 700; }
+    .drawer.look-musicshow :is(.tab-btn, .btn) { font-family: var(--k-display); font-weight: 700; }
     .drawer.look-musicshow .tab-btn { font-size: 16px; }
     .drawer.look-musicshow .btn { font-size: 15px; }
-    .drawer.look-musicshow :is(.btn.sm, .tag-pill, .cmp-chip) { font-size: 14px; }
-    .drawer.look-musicshow :is(.brand, .kpi-val, .member-card strong) { letter-spacing: 0; }
+    .drawer.look-musicshow .btn.sm { font-size: 14px; }
+    .drawer.look-musicshow :is(.brand, .member-card strong) { letter-spacing: 0; }
     .drawer.look-musicshow .member-card strong { font: 700 18px/1.2 var(--k-display); }
 
-    /* Rate view in a look */
-
-    /* The big photo is as wide as its height limit allows */
-    /* __KFR_APP_CSS__ The app's build puts app/style.css here. */
+    /* __KFR_APP_CSS__ The app's build puts app/pages.css and app/look.css here. */
   `;
   shadow.appendChild(styleEl);
 
@@ -3810,15 +3796,12 @@
   drawer.appendChild(topBar);
 
   const tabBar = el('div', 'tabs');
-  const tabDefs = IN_APP
-    ? [['session', 'Session'], ['sessions', 'History'], ['captures', 'Captures'], ['members', 'Members'], ['library', 'Library'], ['export', 'Export'], ['settings', 'Settings']]
-    : [['session', 'Session'], ['unsent', 'To send'], ['members', 'Members'], ['settings', 'Settings']];
+  const tabDefs = [['session', 'Session'], ['unsent', 'To send'], ['members', 'Members'], ['settings', 'Settings']];
   const tabButtons = {};
   for (const [id, label] of tabDefs) {
     const b = el('button', 'tab-btn', label);
     b.type = 'button';
     b.addEventListener('click', () => {
-      if (IN_APP) openTagDropdownId = '';
       activeTab = id;
       renderActiveTab();
     });
@@ -3870,11 +3853,11 @@
     drawerToastTimer = trackTimeout(() => {
       if (drawerToastEl) drawerToastEl.classList.remove('show');
       drawerToastTimer = null;
-    }, 2400);
+    }, IN_APP && (level === 'err' || level === 'warn') ? 7000 : 2400);
   }
 
   function logStatus(message, level) {
-    if (settings.logLevel === 'problems' && level !== 'warn' && level !== 'err') return;
+    if (!IN_APP && settings.logLevel === 'problems' && level !== 'warn' && level !== 'err') return;
     const line = el('div', `log-${level || 'info'}`, `[${new Date().toLocaleTimeString()}] ${message}`);
     statusLogEl.prepend(line);
     while (statusLogEl.childElementCount > 40) statusLogEl.lastElementChild.remove();
@@ -3896,7 +3879,7 @@
   }
 
   // Rebuilding a tab empties it, so put the scroll position back afterwards. Some content
-  // (photos, the app's cropper) arrives a moment later, so hold the position until it settles or the
+  // (photos) arrives a moment later, so hold the position until it settles or the
   // person scrolls.
   const SCROLL_HOLD_MS = 1000;
   let scrollTarget = null;
@@ -4317,6 +4300,10 @@
   }
 
   function applyLook() {
+    if (IN_APP) {
+      drawer.classList.add('look');
+      return;
+    }
     const look = panelLookName();
     for (const name of LOOK_LAYOUTS) drawer.classList.toggle(`look-${name}`, name === look);
     drawer.classList.toggle('look', look !== 'classic');
@@ -4343,10 +4330,6 @@
   // --- Tab: Session ---
   function renderSessionTab(token) {
     if (!session) {
-      if (IN_APP) {
-        renderNoSession();
-        return;
-      }
       const c = el('div', 'card');
       if (pageVideoId) {
         const meta = readLiveVideoMeta(pageVideoId);
@@ -4365,8 +4348,6 @@
       return;
     }
 
-    if (IN_APP && renderAppView(token)) return;
-
     const [sideCol, mainCol] = addSplit('session-split');
     sideCol.classList.add('sticky');
     if (pendingBurst()) sideCol.appendChild(renderBurstCard(pendingBurst()));
@@ -4375,7 +4356,6 @@
     const metaCard = el('div', 'card');
     const metaTop = el('div', 'row-between');
     metaTop.appendChild(el('strong', '', `Session · ${videoOf(session.videoId)}`));
-    if (IN_APP) metaTop.appendChild(renderSessionBadges());
     metaCard.appendChild(metaTop);
 
     const outfitRow = el('div', 'row outfit-row');
@@ -4427,7 +4407,7 @@
     addOutfitBtn.title = 'Capture another outfit from this video, with its own photos';
     addOutfitBtn.addEventListener('click', addOutfit);
     if (videoOutfits.length > 1 || (session.meta && session.meta.outfitName)) outfitRow.appendChild(renameOutfitBtn);
-    if (!IN_APP) outfitRow.appendChild(addOutfitBtn);
+    outfitRow.appendChild(addOutfitBtn);
     metaCard.appendChild(outfitRow);
 
     const makeMetaLabel = (labelText, key) => {
@@ -4476,7 +4456,7 @@
         clearChildren(groupPromptSlot);
         const promptRow = el('div', 'row');
         promptRow.style.paddingTop = '4px';
-        promptRow.appendChild(el('span', 'muted', IN_APP ? 'Keep current photos/scores?' : 'Keep the photos already here?'));
+        promptRow.appendChild(el('span', 'muted', 'Keep the photos already here?'));
         const keepBtn = el('button', 'btn sm primary', 'Keep');
         keepBtn.type = 'button';
         const clearBtn = el('button', 'btn sm danger', 'Replace');
@@ -4493,7 +4473,6 @@
         });
         clearBtn.addEventListener('click', () => {
           pushUndo('replace group', session);
-          if (IN_APP) closeCropper();
           session.groupId = nextId;
           delete detectedConfidence.groupId;
           if (!session.meta.manualFields.includes('groupId')) session.meta.manualFields.push('groupId');
@@ -4601,16 +4580,14 @@
     burstBtn.type = 'button';
     burstBtn.title = 'Grab several frames around this moment and pick the best';
     burstBtn.addEventListener('click', handleBurst);
-    if (!IN_APP) stageBtns.append(capBtn, burstBtn);
+    stageBtns.append(capBtn, burstBtn);
     stageBtns.appendChild(dlStageBtn);
     stageBtns.appendChild(clrStageBtn);
     stageHdr.appendChild(stageBtns);
     stageCard.appendChild(stageHdr);
 
     if (session.staging.length === 0) {
-      stageCard.appendChild(el('div', 'muted', IN_APP
-        ? 'Photos without a member land here. Click one to assign it.'
-        : 'Press Backtick (`) or click Capture to grab a frame here. Click a thumbnail to assign it to a member.'));
+      stageCard.appendChild(el('div', 'muted', 'Press Backtick (`) or click Capture to grab a frame here. Click a thumbnail to assign it to a member.'));
     } else {
       const strip = el('div', 'staging-strip');
       for (let idx = 0; idx < session.staging.length; idx++) {
@@ -4689,15 +4666,14 @@
     // Dropping a member's picture here sends it back to staging
     makeDropTarget(stageCard, (d) => Boolean(d.fromMember), (d) => unassignMember(d.fromMember));
     sideCol.appendChild(stageCard);
-    if (!IN_APP) sideCol.appendChild(renderSendCard());
+    sideCol.appendChild(renderSendCard());
 
     // Quick controls: display mode, sort, add member
     const orderedMembers = session.order.map((id) => ({ id, ...session.members[id] })).filter((m) => m.name !== undefined);
     const toolBar = el('div', 'row-between');
     const photoCount = orderedMembers.filter((m) => m.frameId).length;
-    toolBar.appendChild(el('div', 'muted', IN_APP ? ratingSummary(orderedMembers) : `${photoCount} of ${orderedMembers.length} have a photo`));
+    toolBar.appendChild(el('div', 'muted', `${photoCount} of ${orderedMembers.length} have a photo`));
     const modeRow = el('div', 'row');
-    if (IN_APP) modeRow.append(...makeRatingButtons());
     const rosterSortBtn = el('button', 'btn sm', 'Roster Order');
     rosterSortBtn.type = 'button';
     rosterSortBtn.addEventListener('click', () => {
@@ -4718,7 +4694,6 @@
     modeRow.appendChild(rosterSortBtn);
     toolBar.appendChild(modeRow);
     mainCol.appendChild(toolBar);
-    if (IN_APP) renderRatingProgress(mainCol);
     const memberList = el('div', 'member-list');
     mainCol.appendChild(memberList);
 
@@ -4728,7 +4703,6 @@
       const m = session.members[mid];
       if (!m) continue;
       const card = el('div', 'member-card');
-      if (IN_APP) markTier(card, m);
 
       const top = el('div', 'row');
       top.style.flexWrap = 'nowrap';
@@ -4744,7 +4718,6 @@
         }).catch(() => {});
         im.draggable = false;
         thumbBox.appendChild(im);
-        if (IN_APP) openCropperOnClick(thumbBox, mid);
       }
       if (m.frameId) makeDraggable(thumbBox, m.frameId, mid);
       makeDropTarget(card, (d) => d.fromMember !== mid, (d) => assignFrame(d.frameId, mid));
@@ -4769,16 +4742,12 @@
         tsChip.style.padding = '1px 6px';
         tsChip.style.fontSize = '11px';
         tsChip.style.display = 'none';
-        tsChip.title = IN_APP ? 'Open the video at this moment' : 'Jump YouTube video to this frame';
+        tsChip.title = 'Jump YouTube video to this frame';
         SessionStore.getFrame(m.frameId).then((rec) => {
           if (token !== renderToken || !rec || !Number.isFinite(rec.time)) return;
           tsChip.textContent = formatTime(rec.time);
           tsChip.style.display = '';
           tsChip.addEventListener('click', () => {
-            if (IN_APP) {
-              window.open(`${watchUrl(rec.videoId)}&t=${Math.floor(rec.time)}s`, '_blank', 'noopener');
-              return;
-            }
             const video = getVideoElement();
             if (!video) return;
             video.currentTime = Math.max(0, rec.time);
@@ -4787,11 +4756,9 @@
         }).catch(() => {});
         nameWrap.appendChild(tsChip);
       }
-      if (IN_APP) addEnhancedBadge(nameWrap, m);
       nameRow.appendChild(nameWrap);
 
       const metaBtns = el('div', 'member-meta-actions');
-      if (IN_APP) addFavoriteButton(metaBtns, m);
       const upBtn = el('button', 'btn sm', '↑');
       upBtn.type = 'button';
       upBtn.title = 'Move member up';
@@ -4849,7 +4816,6 @@
           }
           session.order = session.order.filter((x) => x !== mid);
           delete session.members[mid];
-          if (IN_APP) closeCropper(mid);
           scheduleSave();
           renderActiveTab();
         });
@@ -4870,9 +4836,8 @@
       camBtn.type = 'button';
       camBtn.title = i < 9 ? `Capture directly (Shift+${i + 1})` : 'Capture directly';
       camBtn.addEventListener('click', () => handleCaptureToMember(mid));
-      if (!IN_APP) primaryGroup.appendChild(camBtn);
+      primaryGroup.appendChild(camBtn);
 
-      if (IN_APP && m.frameId) addCropButton(primaryGroup, mid);
       actionBtns.appendChild(primaryGroup);
 
       if (m.frameId) {
@@ -4883,7 +4848,6 @@
         toStgBtn.addEventListener('click', () => unassignMember(mid));
         secondaryGroup.appendChild(toStgBtn);
 
-        if (IN_APP) addRevertButton(secondaryGroup, m, mid);
         const delImgBtn = el('button', 'btn sm danger', 'Del img');
         delImgBtn.type = 'button';
         delImgBtn.title = 'Remove photo from this member card and delete it if unused';
@@ -4895,12 +4859,9 @@
       }
       info.append(nameRow, actionBtns);
 
-      if (IN_APP) addRatingControls(info, m, mid);
-
       top.appendChild(info);
       card.appendChild(top);
 
-      if (IN_APP) card.appendChild(renderTagRow(m, mid));
       memberList.appendChild(card);
     }
 
@@ -5213,7 +5174,7 @@
     // A capture can be used by another outfit than the one it was taken for
     const byFrame = new Map();
     for (const s of byVideo.values()) {
-      for (const x of [...(s.staging || []), ...activeSessionMembers(s)]) if (x && x.frameId) byFrame.set(x.frameId, s);
+      for (const id of sessionFrameIds(s)) byFrame.set(id, s);
     }
     return frames
       .filter(wanted)
@@ -5736,7 +5697,7 @@
     });
     return makeCard(
       'Setups',
-      el('div', 'muted', IN_APP ? 'Switch picture quality, burst and card look in one click.' : 'Switch picture quality and burst in one click.'),
+      el('div', 'muted', 'Switch picture quality and burst in one click.'),
       list,
       inp
     );
@@ -5944,14 +5905,15 @@
     const token = ++renderToken;
     setTierCuts(settings.tierCuts);
     if (!drawerOpen) return;
+    if (IN_APP) applyLook();
+    if (IN_APP && renderAppScreen(token)) return;
     for (const [id, btn] of Object.entries(tabButtons)) {
       btn.classList.toggle('active', id === activeTab);
     }
     applyLook();
     renderStatusBanner();
     renderPageBar();
-    let view = activeTab;
-    if (IN_APP && activeTab === 'session') view = appSessionView();
+    const view = activeTab;
     const oldStrip = bodyEl.querySelector('.staging-strip');
     const stripAt = oldStrip ? [oldStrip.scrollLeft, oldStrip.scrollTop] : [0, 0];
     const oldSplitCols = bodyEl.querySelectorAll('.session-split > .split-col');
@@ -5959,8 +5921,6 @@
       sessionSplitScroll = Array.from(oldSplitCols, (c) => c.scrollTop);
     }
     rememberScroll();
-    // The cropper opens at the top, so opening it always starts there
-    if (view === 'session:crop' && renderedView !== view) scrollByView.set(view, 0);
     renderedView = view;
     clearChildren(bodyEl);
     if (activeTab === 'session') renderSessionTab(token);
@@ -6450,6 +6410,7 @@
 
   // --- Fullscreen Handling ---
   function onFullscreenChange() {
+    if (IN_APP) return;
     host.style.display = document.fullscreenElement ? 'none' : '';
     if (!document.fullscreenElement) schedulePillPosition();
   }
@@ -6479,6 +6440,10 @@
   }
 
   function handleGlobalKeydown(event) {
+    if (IN_APP) {
+      handleAppKeys(event);
+      return;
+    }
     if (activeHotkeyRecord || isTypingTarget(event)) return;
     // Frame steps repeat while the key is held; nothing else does
     for (const [name, direction] of [['stepBack', -1], ['stepForward', 1]]) {
@@ -6489,15 +6454,13 @@
       return;
     }
     if (event.repeat) return;
-    if (IN_APP && handleAppKeys(event)) return;
     if (handlePickKeys(event)) return;
     if (event.code === 'Escape' && drawerOpen) {
       // Yield Escape to higher-z-index modals (e.g. GatKam Control Center)
       if (!isPopoutOpen() && document.querySelector('#gatkam-menu.gatkam-menu-open')) return;
       event.preventDefault();
       event.stopPropagation();
-      if (IN_APP) closeTopAppView();
-      else toggleDrawer(false);
+      toggleDrawer(false);
       return;
     }
 
