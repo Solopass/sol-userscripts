@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      4.1.0
+// @version      4.2.0
 // @description  Captures K-pop stage outfits from YouTube: detects the song, group and show, grabs photos, sorts them to members and sends them to the Fit Rater app.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '4.1.0'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '4.2.0'; // Shown in the panel; keep in step with @version
   const IN_APP = false; // The Fit Rater app is built from this file, with this set to true
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
@@ -121,6 +121,21 @@
       [100, '0.1 seconds apart'],
       [500, 'Half a second apart'],
     ],
+    stageEvery: [
+      [3, 'Every 3 seconds'],
+      [2, 'Every 2 seconds'],
+      [5, 'Every 5 seconds'],
+      [10, 'Every 10 seconds'],
+    ],
+    stageFrom: [
+      ['start', 'From the start of the video'],
+      ['here', 'From where I am in the video'],
+    ],
+    stageKeep: [
+      ['sharp', 'Leave out blurry ones'],
+      ['sharpest', 'Keep only the sharpest'],
+      ['all', 'Keep every one'],
+    ],
     frameStepFps: [
       [30, '1/30 second (most videos)'],
       [60, '1/60 second (60 fps videos)'],
@@ -161,9 +176,9 @@
     schemaVersion: SCHEMA_VERSION,
     autoDeleteSessions: false, // Off: saved sessions stay until deleted by hand
     maxSessions: 10,
-    maxStaging: 48,
     keepAllCaptures: false,
     burstForMembers: false,
+    stageSend: true, // Opens the app for a whole stage and sends the pictures as they come
     autoSend: true, // Only acts while the app's window is open
     ...Object.fromEntries(Object.entries(SETTING_OPTIONS).map(([key, opts]) => [key, opts[0][0]])),
     zipDetails: true,
@@ -177,6 +192,7 @@
       toggleDrawer: { code: 'KeyF', alt: true, shift: true, ctrl: false, enabled: true },
       captureStaging: { code: 'Backquote', alt: false, shift: false, ctrl: false, enabled: true },
       burst: { code: 'Backslash', alt: false, shift: false, ctrl: false, enabled: true },
+      stage: { code: 'Backslash', alt: false, shift: true, ctrl: false, enabled: true },
       stepBack: { code: 'BracketLeft', alt: false, shift: false, ctrl: false, enabled: true },
       stepForward: { code: 'BracketRight', alt: false, shift: false, ctrl: false, enabled: true },
       captureSlotsEnabled: true, // Shift+Digit1..9 by default
@@ -832,6 +848,62 @@
     return times;
   }
 
+  // The moments a whole stage is captured at. A long video gets them further apart, so it stays
+  // within a number of pictures someone can sort.
+  const MAX_STAGE_MOMENTS = 200;
+  function stageMoments(from, duration, every) {
+    const length = duration - 1 - from; // The very end would start the next video
+    if (!(length > 0)) return { step: every, times: [] };
+    const step = Math.max(every, length / MAX_STAGE_MOMENTS);
+    const count = Math.max(1, Math.floor(length / step));
+    return { step, times: Array.from({ length: count }, (_, i) => from + (i + 0.5) * Math.min(step, length)) };
+  }
+
+  // Leaves out moments that already have a picture, so a stopped capture goes on where it was
+  function momentsLeft(times, step, taken) {
+    return times.filter((t) => !taken.some((x) => Math.abs(x - t) < step / 2));
+  }
+
+  // How soft a picture is, from 0 (crisp) to 1 (blurry), by how little changes when it is blurred
+  // again. Unlike counting edges, this doesn't mistake a close-up on a plain background for a blurry shot.
+  function softnessOf(rgba, width, height) {
+    const grey = new Float32Array(width * height);
+    for (let i = 0; i < grey.length; i++) grey[i] = rgba[i * 4] * 0.299 + rgba[i * 4 + 1] * 0.587 + rgba[i * 4 + 2] * 0.114;
+    const along = (step, length, nextLine, lines) => {
+      let all = 0;
+      let lost = 0;
+      for (let line = 0; line < lines; line++) {
+        const start = line * nextLine;
+        let sum = 0;
+        for (let i = 0; i < 9; i++) sum += grey[start + i * step];
+        let before = sum / 9;
+        for (let i = 5; i < length - 4; i++) {
+          sum += grey[start + (i + 4) * step] - grey[start + (i - 5) * step];
+          const change = Math.abs(grey[start + i * step] - grey[start + (i - 1) * step]);
+          all += change;
+          lost += Math.max(0, change - Math.abs(sum / 9 - before));
+          before = sum / 9;
+        }
+      }
+      return all > 0 ? 1 - lost / all : 1;
+    };
+    return (along(1, width, width, height) + along(width, height, 1, width)) / 2;
+  }
+
+  // The softest a picture of this stage may be. Videos differ, so it follows the shots seen so far.
+  function softLimit(seen, keep) {
+    if (keep === 'all') return Infinity;
+    if (seen.length < 3) return 0.6;
+    const middle = [...seen].sort((a, b) => a - b)[Math.floor(seen.length / 2)];
+    return Math.max(keep === 'sharpest' ? 0.35 : 0.5, middle + (keep === 'sharpest' ? 0.05 : 0.15));
+  }
+
+  function hotkeyLabel(hk) {
+    const names = { Backslash: '\\', Backquote: '`', BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'", Slash: '/' };
+    const key = names[hk.code] || hk.code.replace(/^(Key|Digit)/, '');
+    return [hk.ctrl && 'Ctrl', hk.alt && 'Alt', hk.shift && 'Shift', key].filter(Boolean).join('+');
+  }
+
   function renameTags(tags) {
     return Array.isArray(tags) ? [...new Set(tags.map((t) => (Object.hasOwn(RENAMED_TAGS, t) ? RENAMED_TAGS[t] : t)))] : [];
   }
@@ -1012,9 +1084,9 @@
     }
     out.autoDeleteSessions = Boolean(out.autoDeleteSessions);
     out.maxSessions = clamp(Number(out.maxSessions) || 10, 1, 100);
-    out.maxStaging = clamp(Number(out.maxStaging) || 48, 4, 200);
     out.keepAllCaptures = Boolean(out.keepAllCaptures);
     out.burstForMembers = Boolean(out.burstForMembers);
+    out.stageSend = Boolean(out.stageSend);
     out.autoSend = Boolean(out.autoSend);
     out.zipDetails = Boolean(out.zipDetails);
     out.videoMessages = Boolean(out.videoMessages);
@@ -1865,6 +1937,13 @@
     });
   }
 
+  // Does the same at once. toBlob waits up to a second for a quiet moment when the page is covered by
+  // another window, which adds up over a whole stage.
+  function canvasToBlobNow(canvas, type, quality) {
+    const bytes = atob(canvas.toDataURL(type, quality).split(',')[1]);
+    return new Blob([Uint8Array.from(bytes, (c) => c.charCodeAt(0))], { type });
+  }
+
   function sampleAverageLuma(canvas) {
     const pw = 32;
     const ph = 18;
@@ -1896,22 +1975,26 @@
     if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
       throw new Error('Video frame not ready (readyState < 2).');
     }
-
-    const srcW = video.videoWidth;
-    const srcH = video.videoHeight;
-    const scale = settings.captureMaxWidth ? Math.min(1, settings.captureMaxWidth / srcW) : 1;
-    const width = Math.round(srcW * scale);
-    const height = Math.round(srcH * scale);
-
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    drawVideo(video, canvas);
+    return packFrame(canvas, videoId, video.currentTime, info, video);
+  }
+
+  function drawVideo(video, canvas) {
+    const scale = settings.captureMaxWidth ? Math.min(1, settings.captureMaxWidth / video.videoWidth) : 1;
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable.');
-    ctx.drawImage(video, 0, 0, width, height);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  }
 
+  // Turns a drawn picture into what is stored
+  async function packFrame(canvas, videoId, time, info, video, toBlob = canvasToBlob) {
+    const { width, height } = canvas;
+    const { videoWidth, videoHeight } = video;
     const avgLuma = sampleAverageLuma(canvas); // Throws SecurityError if tainted
-    const blob = await canvasToBlob(
+    const blob = await toBlob(
       canvas,
       settings.captureFormat === 'png' ? 'image/png' : 'image/jpeg',
       settings.captureFormat === 'jpeg-high' ? 0.98 : 0.92
@@ -1924,17 +2007,17 @@
     const tctx = tc.getContext('2d');
     if (!tctx) throw new Error('Thumbnail Canvas 2D context unavailable.');
     tctx.drawImage(canvas, 0, 0, tc.width, tc.height);
-    const thumbBlob = await canvasToBlob(tc, 'image/jpeg', THUMB_QUALITY);
+    const thumbBlob = await toBlob(tc, 'image/jpeg', THUMB_QUALITY);
 
     const warnings = [];
-    if (srcW < 1280) warnings.push(`Low resolution source (${srcW}×${srcH}).`);
+    if (videoWidth < 1280) warnings.push(`Low resolution source (${videoWidth}×${videoHeight}).`);
     if (avgLuma < LOW_LUMA_THRESHOLD) warnings.push('Frame looks very dark/black.');
 
     const frameRecord = {
       id: genId(settings.keepAllCaptures ? 'k' : 'f'),
       schemaVersion: SCHEMA_VERSION,
       videoId,
-      time: video.currentTime,
+      time,
       width,
       height,
       createdAt: Date.now(),
@@ -2124,6 +2207,10 @@
   }
 
   function popUndo() {
+    if (stageRun) {
+      stopStage();
+      return true;
+    }
     if (!session || undoStack.length === 0) {
       updateUndoButton();
       return false;
@@ -2490,7 +2577,6 @@
     const target = await SessionStore.getSession(targetId);
     if (!target) throw new Error('that outfit no longer exists.');
     if (!target.staging.some((x) => x.frameId === frameId)) {
-      if (target.staging.length >= settings.maxStaging) throw new Error(`its staging is full (${settings.maxStaging}).`);
       target.staging.unshift({ frameId, time: item.time });
       const res = await SessionStore.saveSessionWithRevision(target, target.revision, false);
       if (res.conflict) throw new Error('that outfit was just changed in another tab. Try again.');
@@ -2503,12 +2589,6 @@
     scheduleSave();
     logStatus(`Moved picture to ${outfitTabLabel(targetId)}.`, 'ok');
     renderActiveTab();
-  }
-
-  function stagingFullMessage() {
-    return settings.keepAllCaptures
-      ? `Staging full (${settings.maxStaging}); oldest item ${IN_APP ? 'moved to the Library' : 'left staging. It still goes to the app'}.`
-      : `Staging full (${settings.maxStaging}); oldest item dropped.`;
   }
 
   function currentCaptureInfo(memberName) {
@@ -2538,10 +2618,6 @@
       if (!session || activeVideoId !== captureVid) return;
       pushUndo('capture to staging', session);
       session.staging.unshift({ frameId: frameRecord.id, time: frameRecord.time });
-      if (session.staging.length > settings.maxStaging) {
-        session.staging.splice(settings.maxStaging);
-        logStatus(stagingFullMessage(), 'warn');
-      }
       const saveRes = await saveSessionNow(false);
       if (saveRes && saveRes.ok) {
         await cleanUpStorage(captureVid, collectUndoFrameIds());
@@ -2641,7 +2717,7 @@
   }
   cleanupCallbacks.push(removeToast);
 
-  function videoToast(message) {
+  function videoToast(message, ms = 1800) {
     if (!settings.videoMessages) return;
     removeToast();
     // Only what is inside the fullscreen element is drawn in fullscreen
@@ -2654,7 +2730,7 @@
     box.style.cssText = `font: 600 15px/1.4 ${FONT_STACK}; color: #f5f3ff; background: rgba(20, 20, 25, 0.88); border: 1px solid #8b5cf6; border-radius: 999px; padding: 8px 18px; white-space: nowrap;`;
     toastHost.attachShadow({ mode: 'open' }).appendChild(box);
     parent.appendChild(toastHost);
-    toastTimer = trackTimeout(removeToast, 1800);
+    toastTimer = trackTimeout(removeToast, ms);
   }
 
   // --- Frame steps ---
@@ -2663,6 +2739,24 @@
     if (!video || video.readyState < 1) return;
     video.pause();
     video.currentTime = Math.max(0, video.currentTime + direction / settings.frameStepFps);
+  }
+
+  // Browsers slow timers down to one a second in a page that is covered or in the background,
+  // so there the time is spent passing messages instead
+  function pause(ms) {
+    if (!document.hidden || ms > 100) return new Promise((resolve) => trackTimeout(resolve, ms));
+    return new Promise((resolve) => {
+      const until = performance.now() + ms;
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        if (performance.now() < until) port2.postMessage(0);
+        else {
+          port1.close();
+          resolve();
+        }
+      };
+      port2.postMessage(0);
+    });
   }
 
   // --- Burst: several frames around the moment, then keep the best ---
@@ -2681,7 +2775,7 @@
   }
 
   // Resolves once the video shows the frame at `time`, or false if it never does
-  function seekTo(video, time) {
+  function seekTo(video, time, patience = 3000) {
     return new Promise((resolve) => {
       let done = false;
       const finish = (ok) => {
@@ -2693,9 +2787,9 @@
       };
       const onSeeked = () => {
         // `seeked` can arrive just before the picture is painted
-        trackTimeout(() => finish(true), 60);
+        pause(60).then(() => finish(true));
       };
-      const limit = trackTimeout(() => finish(false), 3000);
+      const limit = trackTimeout(() => finish(false), patience);
       if (Math.abs(video.currentTime - time) < 0.005) {
         finish(true);
         return;
@@ -2856,10 +2950,6 @@
       } else {
         pushUndo('keep burst frames', session);
         session.staging.unshift(...shots.map((s) => ({ frameId: s.frameRecord.id, time: s.frameRecord.time })));
-        if (session.staging.length > settings.maxStaging) {
-          session.staging.splice(settings.maxStaging);
-          logStatus(stagingFullMessage(), 'warn');
-        }
       }
       dropBurst(burst);
       const saveRes = await saveSessionNow(false);
@@ -2876,6 +2966,262 @@
     } finally {
       burst.busy = false;
       renderActiveTab();
+    }
+  }
+
+  // --- Whole stage: steps through the video and keeps the sharpest frame of every few seconds ---
+  const STAGE_LOOKS = [-0.15, 0, 0.15]; // Seconds around each moment
+  const STAGE_MORE_LOOKS = [-0.7, -0.45, 0.45, 0.7]; // Tried only when all of those are blurry
+  const STAGE_BATCH = 4; // Pictures sent to the app at a time
+  const STAGE_AD_MS = 600000; // Some ads run for minutes until someone skips them
+  const STAGING_SHOWN = 48;
+  const stageLine = el('div', 'muted');
+  const stageSoftness = new Map(); // By session: how soft each moment was, so going on uses the same limit for blur
+  let showAllStaging = false;
+  let stageRun = null; // { sessionId, stop, total, at, kept: [frameId], blurry, unsent, sentAt, ad }
+
+  function stopStage() {
+    stageRun.stop = true;
+    videoToast('Stopping…');
+  }
+
+  function stageProgress() {
+    const { at, total, kept, ad } = stageRun;
+    if (ad) return 'Waiting for the ad. Skip it if you can';
+    return total ? `Stage: ${at} of ${total}, ${kept.length} kept` : 'Getting ready';
+  }
+
+  function showStageProgress() {
+    const text = stageProgress();
+    stageLine.textContent = text;
+    const { hotkeys } = settings;
+    videoToast(hotkeys.stage.enabled ? `${text}. ${hotkeyLabel(hotkeys.stage)} stops` : text, 15000);
+    tellAppProgress(false);
+  }
+
+  // Lets the app show that more pictures are on their way
+  function tellAppProgress(done) {
+    if (!settings.stageSend || !appIsOpen()) return;
+    const { sessionId, at, total } = stageRun;
+    appWindow.postMessage({ type: 'kfr-progress', sessionId, at, total, done }, APP_ORIGIN);
+  }
+
+  function stageButton(className, label) {
+    const { stage } = settings.hotkeys;
+    const btn = el('button', className, stageRun ? 'Stop' : stage.enabled ? `${label} (${hotkeyLabel(stage)})` : label);
+    btn.type = 'button';
+    btn.title = 'Steps through the whole video, keeps the sharp pictures and sends them to the app';
+    btn.addEventListener('click', captureStage);
+    return btn;
+  }
+
+  // YouTube plays ads in the same player, and moving around in one would only skip through the ad
+  async function waitOutAd(run) {
+    if (!isAdShowing()) return;
+    run.ad = true;
+    let shownAt = 0;
+    const until = Date.now() + STAGE_AD_MS;
+    while (isAdShowing() && !run.stop && currentPageVideoId() === run.pageId) {
+      if (Date.now() > until) throw new Error('an ad did not end.');
+      if (Date.now() - shownAt > 10000) {
+        shownAt = Date.now();
+        showStageProgress(); // The message hides by itself after a while
+      }
+      const video = getVideoElement();
+      if (video && video.paused) Promise.resolve(video.play()).catch(() => {});
+      await pause(400);
+    }
+    await pause(600); // The player goes back to the video by itself first
+    run.ad = false;
+  }
+
+  // Looks at the frames around one moment and leaves the sharpest one in run.canvas.
+  // Returns { time, softness }, 'ad' when one started, or null when the video doesn't get there.
+  async function sharpestAround(run, video, moment) {
+    let best = null;
+    const limit = softLimit([...run.seen.values()], settings.stageKeep);
+    for (const looks of [STAGE_LOOKS, STAGE_MORE_LOOKS]) {
+      if (best && best.softness <= limit) break;
+      for (const offset of looks) {
+        if (run.stop || currentPageVideoId() !== run.pageId) return best;
+        if (isAdShowing()) return 'ad';
+        const there = await seekTo(video, clamp(moment + offset, 0, video.duration), 10000);
+        if (isAdShowing()) return 'ad';
+        if (currentPageVideoId() !== run.pageId) return null;
+        if (!there || video.readyState < 2 || !video.videoWidth) {
+          if (best) break;
+          return null;
+        }
+        const { probe } = run;
+        const ctx = probe.getContext('2d', { willReadFrequently: true });
+        // The middle half, where the people nearly always are
+        ctx.drawImage(video, video.videoWidth / 4, 0, video.videoWidth / 2, video.videoHeight, 0, 0, probe.width, probe.height);
+        const softness = softnessOf(ctx.getImageData(0, 0, probe.width, probe.height).data, probe.width, probe.height);
+        if (best && softness >= best.softness) continue;
+        drawVideo(video, run.canvas);
+        best = { time: video.currentTime, softness };
+      }
+    }
+    return best;
+  }
+
+  // A small grey copy of the picture, to notice a dark or a still screen
+  function tinyCopy(canvas) {
+    const tiny = document.createElement('canvas');
+    tiny.width = 32;
+    tiny.height = 18;
+    const ctx = tiny.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(canvas, 0, 0, 32, 18);
+    const { data } = ctx.getImageData(0, 0, 32, 18);
+    return Array.from({ length: 32 * 18 }, (_, i) => (data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2]) / 3);
+  }
+
+  async function captureStage() {
+    if (stageRun) {
+      stopStage();
+      return;
+    }
+    if (burstRunning) return;
+    const pageId = currentPageVideoId();
+    if (!pageId) {
+      logStatus('Open a YouTube video first.', 'warn');
+      return;
+    }
+    // Browsers open a window only straight from a key press or a click
+    if (settings.stageSend) {
+      try {
+        openAppWindow();
+      } catch (err) {
+        logStatus(`${err.message} The pictures are kept here until then.`, 'warn');
+      }
+    }
+    const run = {
+      pageId, sessionId: '', stop: false, finished: false, ad: false, total: 0, at: 0, kept: [], blurry: 0, seen: null, unsent: 0, sentAt: Date.now(),
+      canvas: document.createElement('canvas'), probe: document.createElement('canvas'),
+    };
+    run.probe.width = 480;
+    run.probe.height = 540;
+    stageRun = run;
+    burstRunning = true; // Other captures wait
+    const samePage = () => currentPageVideoId() === pageId;
+    const going = () => !run.stop && samePage() && session && session.videoId === run.sessionId;
+    let video = getVideoElement();
+    const wasPlaying = Boolean(video && !video.paused);
+    let start = 0;
+    let problem = '';
+    let nothingLeft = false;
+    const warnings = new Set();
+    try {
+      if (!session || videoOf(session.videoId) !== pageId) await loadVideoSession(pageId, { create: true, latest: true });
+      if (!session) throw new Error('the session could not be opened.');
+      run.sessionId = session.videoId;
+      run.seen = stageSoftness.get(run.sessionId) || new Map();
+      stageSoftness.set(run.sessionId, run.seen);
+      await waitOutAd(run);
+      video = getVideoElement();
+      if (!going()) throw new Error(run.stop ? 'you stopped it.' : 'another video was opened.');
+      if (!video || !Number.isFinite(video.duration)) throw new Error('this needs a finished video that has loaded, not a live one.');
+      start = video.currentTime;
+      const { step, times } = stageMoments(settings.stageFrom === 'here' ? start : 0, video.duration, settings.stageEvery);
+      const moments = momentsLeft(times, step, session.staging.map((x) => x.time));
+      nothingLeft = moments.length === 0;
+      run.total = moments.length;
+      let last = null;
+      let missed = 0;
+      renderActiveTab();
+      for (let i = 0; i < moments.length && going(); i++) {
+        run.at = i + 1;
+        showStageProgress();
+        await waitOutAd(run);
+        if (!going()) break;
+        video = getVideoElement();
+        if (!video.paused) video.pause();
+        const shot = await sharpestAround(run, video, moments[i]);
+        if (shot === 'ad') {
+          i--;
+          continue;
+        }
+        if (!shot) {
+          if (samePage() && !run.stop && ++missed >= 3) throw new Error('the video stopped loading.');
+          continue;
+        }
+        missed = 0;
+        const small = tinyCopy(run.canvas);
+        const light = small.reduce((sum, v) => sum + v, 0) / small.length;
+        const change = last ? small.reduce((sum, v, k) => sum + Math.abs(v - last[k]), 0) / small.length : Infinity;
+        if (light < LOW_LUMA_THRESHOLD || change < 1) continue; // Black, or the same still screen again
+        const limit = softLimit([...run.seen.values()], settings.stageKeep);
+        run.seen.set(moments[i].toFixed(1), shot.softness);
+        if (shot.softness > limit) {
+          run.blurry++;
+          continue;
+        }
+        last = small;
+        if (!going()) break;
+        const { frameRecord, thumbBlob, warnings: found } = await packFrame(run.canvas, run.sessionId, shot.time, currentCaptureInfo(''), video, canvasToBlobNow);
+        for (const w of found) warnings.add(w);
+        await SessionStore.putFrameAndThumb(frameRecord, thumbBlob);
+        if (!session || session.videoId !== run.sessionId) break;
+        session.staging.unshift({ frameId: frameRecord.id, time: frameRecord.time });
+        run.kept.push(frameRecord.id);
+        run.unsent++;
+        if (!(await saveSessionNow(false)).ok) throw new Error('the session could not be saved.');
+        if (run.kept.length === 1 || run.unsent >= STAGE_BATCH || Date.now() - run.sentAt > 8000) sendStageSoFar(run);
+      }
+      run.finished = going();
+    } catch (err) {
+      problem = err.message;
+    } finally {
+      tellAppProgress(true);
+      stageRun = null;
+      burstRunning = false;
+      run.canvas.width = 0;
+      if (samePage() && video && run.total && !isAdShowing()) {
+        video.currentTime = start;
+        if (wasPlaying) Promise.resolve(video.play()).catch(() => {});
+      }
+    }
+    for (const w of warnings) logStatus(w, 'warn');
+    await finishStage(run, problem, nothingLeft);
+  }
+
+  // Goes on while the next pictures are taken. A picture that misses one send goes with the next.
+  function sendStageSoFar(run) {
+    if (!settings.stageSend || !appIsOpen() || sending) return;
+    run.unsent = 0;
+    run.sentAt = Date.now();
+    runSend(sendOpenSession).catch((err) => logStatus(`Not sent to the app yet: ${err.message}`, 'warn'));
+  }
+
+  async function finishStage(run, problem, nothingLeft) {
+    const count = run.kept.length;
+    const here = session && session.videoId === run.sessionId;
+    if (count > 0 && here) {
+      // One Undo takes back the whole run
+      const taken = new Set(run.kept);
+      pushUndo('capture the whole stage', { ...session, staging: session.staging.filter((x) => !taken.has(x.frameId)) });
+      await cleanUpStorage(run.sessionId, collectUndoFrameIds());
+      checkStorageQuota();
+      maybeAutoDownload();
+    }
+    const pictures = `${count} picture${count === 1 ? '' : 's'}`;
+    const left = run.blurry ? `, ${run.blurry} blurry left out` : '';
+    let text = `Stage captured: ${pictures}${left}`;
+    if (problem) text = `Stage capture stopped: ${problem} ${pictures} kept.`;
+    else if (nothingLeft) text = 'Every moment of this stage is already captured';
+    else if (!run.finished) text = `Stopped: ${pictures} kept${left}. Press again to go on`;
+    logStatus(text, problem ? 'err' : 'ok');
+    videoToast(text, 5000);
+    renderActiveTab();
+    if (!here || !settings.stageSend || !appIsOpen() || isSent(session)) return;
+    try {
+      while (sending) await pause(200);
+      if (!session || session.videoId !== run.sessionId || stageRun) return;
+      await runSend(sendOpenSession);
+      logStatus(`The app has all ${session.staging.length} staged pictures.`, 'ok');
+    } catch (err) {
+      logStatus(`Not sent to the app: ${err.message} Press “Send to app” to try again.`, 'warn');
     }
   }
 
@@ -2906,10 +3252,6 @@
     if (fromId) session.members[fromId].frameId = previous;
     else if (previous) {
       session.staging.unshift({ frameId: previous, time: previousTime });
-      if (session.staging.length > settings.maxStaging) {
-        session.staging.splice(settings.maxStaging);
-        logStatus(stagingFullMessage(), 'warn');
-      }
     }
     member.frameId = frameId;
     if (selectedStagingId === frameId) selectedStagingId = '';
@@ -2932,10 +3274,6 @@
     if (!session || activeVideoId !== vid || !session.members[memberId] || session.members[memberId].frameId !== fid) return;
     pushUndo(`unassign ${session.members[memberId].name}`, session);
     session.staging.unshift({ frameId: fid, time });
-    if (session.staging.length > settings.maxStaging) {
-      session.staging.splice(settings.maxStaging);
-      logStatus(stagingFullMessage(), 'warn');
-    }
     session.members[memberId].frameId = '';
     scheduleSave();
     renderActiveTab();
@@ -4338,7 +4676,7 @@
         const startBtn = el('button', 'btn primary', 'Start new session');
         startBtn.type = 'button';
         startBtn.addEventListener('click', () => loadVideoSession(currentPageVideoId(), { create: true, latest: true }));
-        c.appendChild(startBtn);
+        c.append(startBtn, stageButton('btn', 'Start and capture the whole stage'));
         bodyEl.appendChild(c);
         return;
       }
@@ -4550,7 +4888,7 @@
     // Capture & staging card
     const stageCard = el('div', 'card');
     const stageHdr = el('div', 'row-between');
-    stageHdr.appendChild(el('strong', '', `Staging (${session.staging.length}/${settings.maxStaging})`));
+    stageHdr.appendChild(el('strong', '', `Staging (${session.staging.length})`));
     const stageBtns = el('div', 'row');
     const capBtn = el('button', 'btn sm primary', 'Capture (`)');
     capBtn.type = 'button';
@@ -4580,17 +4918,22 @@
     burstBtn.type = 'button';
     burstBtn.title = 'Grab several frames around this moment and pick the best';
     burstBtn.addEventListener('click', handleBurst);
-    stageBtns.append(capBtn, burstBtn);
+    stageBtns.append(capBtn, burstBtn, stageButton('btn sm', 'Whole stage'));
     stageBtns.appendChild(dlStageBtn);
     stageBtns.appendChild(clrStageBtn);
     stageHdr.appendChild(stageBtns);
     stageCard.appendChild(stageHdr);
+    if (stageRun) {
+      stageLine.textContent = stageProgress();
+      stageCard.appendChild(stageLine);
+    }
 
     if (session.staging.length === 0) {
       stageCard.appendChild(el('div', 'muted', 'Press Backtick (`) or click Capture to grab a frame here. Click a thumbnail to assign it to a member.'));
     } else {
       const strip = el('div', 'staging-strip');
-      for (let idx = 0; idx < session.staging.length; idx++) {
+      const shown = showAllStaging ? session.staging.length : Math.min(STAGING_SHOWN, session.staging.length);
+      for (let idx = 0; idx < shown; idx++) {
         const item = session.staging[idx];
         const tile = el('div', `stage-item ${selectedStagingId === item.frameId ? 'selected' : ''}`);
         tile.tabIndex = 0;
@@ -4634,6 +4977,15 @@
         strip.appendChild(tile);
       }
       stageCard.appendChild(strip);
+      if (session.staging.length > STAGING_SHOWN) {
+        const moreBtn = el('button', 'btn sm', showAllStaging ? 'Show only the newest' : `Show all ${session.staging.length}`);
+        moreBtn.type = 'button';
+        moreBtn.addEventListener('click', () => {
+          showAllStaging = !showAllStaging;
+          renderActiveTab();
+        });
+        stageCard.appendChild(moreBtn);
+      }
       if (selectedStagingId) {
         const hintRow = el('div', 'row-between');
         hintRow.appendChild(el('div', 'muted', 'Now press that member\'s number (1–9) or click "Assign". Esc cancels.'));
@@ -4809,10 +5161,6 @@
           pushUndo(`remove ${m.name}`, session);
           if (fid) {
             session.staging.unshift({ frameId: fid, time: origTime });
-            if (session.staging.length > settings.maxStaging) {
-              session.staging.splice(settings.maxStaging);
-              logStatus(stagingFullMessage(), 'warn');
-            }
           }
           session.order = session.order.filter((x) => x !== mid);
           delete session.members[mid];
@@ -5729,20 +6077,7 @@
     });
     maxSessLbl.appendChild(maxSessInp);
 
-    const maxStgLbl = el('label', 'field', 'Staging strip limit (picks)');
-    const maxStgInp = document.createElement('input');
-    maxStgInp.type = 'number';
-    maxStgInp.min = '4';
-    maxStgInp.max = '200';
-    maxStgInp.value = String(settings.maxStaging);
-    maxStgInp.addEventListener('change', () => {
-      settings.maxStaging = clamp(Number(maxStgInp.value) || 48, 4, 200);
-      maxStgInp.value = String(settings.maxStaging);
-      RosterStore.saveSettings(settings);
-    });
-    maxStgLbl.appendChild(maxStgInp);
     grid.appendChild(maxSessLbl);
-    grid.appendChild(maxStgLbl);
     const captureCard = makeCard(
       'Capturing',
       makeSelect('burstCount', 'A burst takes'),
@@ -5751,7 +6086,14 @@
       makeSelect('frameStepFps', 'A frame step is'),
       makeCheckbox('Show messages on the video', settings.videoMessages, (on) => patchSettings({ videoMessages: on }))
     );
-    leftCol.append(renderSetupsCard(), captureCard, renderSaveCard(grid), renderFilesCard(token));
+    const stageCard = makeCard(
+      'Capturing a whole stage',
+      makeSelect('stageEvery', 'Take a picture'),
+      makeSelect('stageFrom', 'Begin'),
+      makeSelect('stageKeep', 'Blurry pictures'),
+      makeCheckbox('Send them to the app as they come', settings.stageSend, (on) => patchSettings({ stageSend: on }))
+    );
+    leftCol.append(renderSetupsCard(), captureCard, stageCard, renderSaveCard(grid), renderFilesCard(token));
     rightCol.append(renderMoveCard(), renderStorageCard(token), renderWindowCard(token));
 
     // Hotkeys (collapsible disclosure to keep Settings compact)
@@ -5847,6 +6189,7 @@
     hkBody.appendChild(mkHkRow('Toggle Drawer', settings.hotkeys.toggleDrawer));
     hkBody.appendChild(mkHkRow('Capture Staging', settings.hotkeys.captureStaging));
     hkBody.appendChild(mkHkRow('Burst', settings.hotkeys.burst));
+    hkBody.appendChild(mkHkRow('Whole stage', settings.hotkeys.stage));
     hkBody.appendChild(mkHkRow('Back one frame', settings.hotkeys.stepBack));
     hkBody.appendChild(mkHkRow('Forward one frame', settings.hotkeys.stepForward));
 
@@ -6170,7 +6513,7 @@
 
   // After a save, passes the session on by itself while the app is open
   function autoSendSoon() {
-    if (IN_APP || !settings.autoSend || !session || !appIsOpen()) return;
+    if (IN_APP || stageRun || !settings.autoSend || !session || !appIsOpen()) return;
     if (autoSendTimer !== null) cancelTimer(autoSendTimer);
     autoSendTimer = trackTimeout(() => {
       autoSendTimer = null;
@@ -6468,6 +6811,14 @@
       event.preventDefault();
       event.stopPropagation();
       toggleDrawer();
+      return;
+    }
+
+    if (matchesHotkey(event, settings.hotkeys.stage)) {
+      if (!currentPageVideoId()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      captureStage();
       return;
     }
 
