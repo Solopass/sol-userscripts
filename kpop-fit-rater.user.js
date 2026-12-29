@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      4.3.0
+// @version      4.4.0
 // @description  Captures K-pop stage outfits from YouTube: detects the song, group and show, grabs photos, sorts them to members and sends them to the Fit Rater app.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '4.3.0'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '4.4.0'; // Shown in the panel; keep in step with @version
   const IN_APP = false; // The Fit Rater app is built from this file, with this set to true
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
