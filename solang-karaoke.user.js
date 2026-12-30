@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.7
+// @version      1.9.8
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.7' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.8' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -977,6 +977,7 @@
         <span id="solang-status-pill" class="solang-status-pill solang-status-offline">Connecting...</span>
         <span id="solang-offset-indicator" style="font-size:10px;font-family:monospace;color:#64748b;display:none;">±0.0s</span>
         <button id="solang-btn-lock" class="solang-btn-icon" title="Lock sync & lyrics for this video">🔓</button>
+        <button id="solang-btn-manual-edit" class="solang-btn-icon" title="Open Lyrics Table in Solang to mark blocks &amp; Whisper Align this video">Manual Edit</button>
         <button id="solang-btn-flag-wrong" class="solang-btn-icon" title="Flag wrong lyrics for this video">🚩</button>
         <button id="solang-btn-settings" class="solang-btn-icon" title="Quick Settings">⚙</button>
         <button id="solang-btn-reset-pos" class="solang-btn-icon" title="Reset Position to Center Bottom">⟲</button>
@@ -1223,6 +1224,21 @@
       }).finally(() => {
         btnLock.disabled = false;
       });
+    });
+  }
+
+  const btnManualEdit = overlay.querySelector('#solang-btn-manual-edit');
+  if (btnManualEdit) {
+    btnManualEdit.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const vid = getVideoId() || currentVideoId;
+      const trackInfo = overlay.querySelector('#solang-track-info');
+      if (!vid) {
+        if (trackInfo) trackInfo.textContent = 'No YouTube video detected yet';
+        return;
+      }
+      const targetUrl = `${SERVER_URL}/?video=${encodeURIComponent(vid)}&tab=table`;
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
     });
   }
 
