@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      4.4.1
+// @version      4.5.0
 // @description  Captures K-pop stage outfits from YouTube: detects the song, group and show, grabs photos, sorts them to members and sends them to the Fit Rater app.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '4.4.1'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '4.5.0'; // Shown in the panel; keep in step with @version
   const IN_APP = false; // The Fit Rater app is built from this file, with this set to true
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
@@ -3016,6 +3016,81 @@
     return btn;
   }
 
+  const RANGE_STORE_PREFIX = 'kfr-range:';
+  function loadCaptureRange(videoId) {
+    if (!videoId || typeof sessionStorage === 'undefined') return { inSec: null, outSec: null };
+    try {
+      const raw = sessionStorage.getItem(`${RANGE_STORE_PREFIX}${videoId}`);
+      if (!raw) return { inSec: null, outSec: null };
+      const parsed = JSON.parse(raw);
+      return {
+        inSec: parsed && Number.isFinite(parsed.inSec) && parsed.inSec >= 0 ? parsed.inSec : null,
+        outSec: parsed && Number.isFinite(parsed.outSec) && parsed.outSec >= 0 ? parsed.outSec : null,
+      };
+    } catch (_) {
+      return { inSec: null, outSec: null };
+    }
+  }
+
+  function saveCaptureRange(videoId, range) {
+    if (!videoId || typeof sessionStorage === 'undefined') return;
+    try {
+      if (!range || (range.inSec === null && range.outSec === null)) {
+        sessionStorage.removeItem(`${RANGE_STORE_PREFIX}${videoId}`);
+      } else {
+        sessionStorage.setItem(`${RANGE_STORE_PREFIX}${videoId}`, JSON.stringify(range));
+      }
+    } catch (_) {}
+  }
+
+  function setRangeMark(which) {
+    const pageId = currentPageVideoId();
+    const video = getVideoElement();
+    if (!pageId || !video || !Number.isFinite(video.currentTime)) return;
+    const cur = loadCaptureRange(pageId);
+    const t = Math.max(0, Math.round(video.currentTime * 10) / 10);
+    if (which === 'in') {
+      cur.inSec = t;
+      if (cur.outSec !== null && cur.outSec <= t) cur.outSec = null;
+    } else {
+      cur.outSec = t;
+      if (cur.inSec !== null && cur.inSec >= t) cur.inSec = null;
+    }
+    saveCaptureRange(pageId, cur);
+    logStatus(`Capture range ${which.toUpperCase()} set to ${formatTime(t)}.`, 'ok');
+    renderActiveTab();
+  }
+
+  function clearCaptureRange(videoId) {
+    saveCaptureRange(videoId, null);
+    logStatus('Cleared capture In/Out range.', 'info');
+    renderActiveTab();
+  }
+
+  function stageRangeRow() {
+    const pageId = currentPageVideoId();
+    const range = loadCaptureRange(pageId);
+    const row = el('div', 'row');
+    row.style.gap = '6px';
+    row.style.marginTop = '6px';
+    const inBtn = el('button', 'btn sm', range.inSec !== null ? `In ${formatTime(range.inSec)}` : 'Set In');
+    inBtn.type = 'button';
+    inBtn.title = 'Mark the start timestamp for Whole stage capture (saved across refresh)';
+    inBtn.addEventListener('click', () => setRangeMark('in'));
+    const outBtn = el('button', 'btn sm', range.outSec !== null ? `Out ${formatTime(range.outSec)}` : 'Set Out');
+    outBtn.type = 'button';
+    outBtn.title = 'Mark the end timestamp for Whole stage capture (saved across refresh)';
+    outBtn.addEventListener('click', () => setRangeMark('out'));
+    row.append(inBtn, outBtn);
+    if (range.inSec !== null || range.outSec !== null) {
+      const clearBtn = el('button', 'btn sm', 'Clear range');
+      clearBtn.type = 'button';
+      clearBtn.addEventListener('click', () => clearCaptureRange(pageId));
+      row.appendChild(clearBtn);
+    }
+    return row;
+  }
+
   // YouTube plays ads in the same player, and moving around in one would only skip through the ad
   async function waitOutAd(run) {
     if (!isAdShowing()) return;
@@ -3124,7 +3199,10 @@
       if (!going()) throw new Error(run.stop ? 'you stopped it.' : 'another video was opened.');
       if (!video || !Number.isFinite(video.duration)) throw new Error('this needs a finished video that has loaded, not a live one.');
       start = video.currentTime;
-      const { step, times } = stageMoments(settings.stageFrom === 'here' ? start : 0, video.duration, settings.stageEvery);
+      const range = loadCaptureRange(pageId);
+      const fromSec = range.inSec !== null ? clamp(range.inSec, 0, video.duration) : (settings.stageFrom === 'here' ? start : 0);
+      const endSec = range.outSec !== null && range.outSec > fromSec ? Math.min(video.duration, range.outSec + 1) : video.duration; // stageMoments leaves out the last second
+      const { step, times } = stageMoments(fromSec, endSec, settings.stageEvery);
       const moments = momentsLeft(times, step, session.staging.map((x) => x.time));
       nothingLeft = moments.length === 0;
       run.total = moments.length;
@@ -4925,6 +5003,7 @@
     stageBtns.appendChild(clrStageBtn);
     stageHdr.appendChild(stageBtns);
     stageCard.appendChild(stageHdr);
+    stageCard.appendChild(stageRangeRow());
     if (stageRun) {
       stageLine.textContent = stageProgress();
       stageCard.appendChild(stageLine);
