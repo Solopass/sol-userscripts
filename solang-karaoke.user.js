@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.8.0
+// @version      1.9.4
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.8.0' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.4' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -185,6 +185,9 @@
     lineGap: 3, // 0..16 px
     progressHeight: 2, // 1..6 px
     progressWidth: 60, // 30..100 %
+    progressRadius: 8, // 0..8 px
+    progressStyle: 'glow', // glow, solid, gradient, minimal
+    progressSmooth: true,
     englishItalic: true,
     nextLineOpacity: 55, // 20..100 %
     hangulColor: '#ffffff',
@@ -247,6 +250,9 @@
     'lineGap',
     'progressHeight',
     'progressWidth',
+    'progressRadius',
+    'progressStyle',
+    'progressSmooth',
     'englishItalic',
     'nextLineOpacity',
     'hangulColor',
@@ -284,7 +290,7 @@
   let syncInFlight = false;
   let syncBackoffMs = 0;
   let nextSyncAllowedAt = 0;
-  let offsetSaveTimer = null;
+  const offsetSaveTimers = {};
 
   function getActiveOffset(vid = currentVideoId) {
     if (vid && typeof settings.videoOffsets?.[vid] === 'number') {
@@ -295,8 +301,9 @@
 
   function persistOffsetToServer(vid, netOffset) {
     if (!vid) return;
-    if (offsetSaveTimer) clearTimeout(offsetSaveTimer);
-    offsetSaveTimer = setTimeout(() => {
+    if (offsetSaveTimers[vid]) clearTimeout(offsetSaveTimers[vid]);
+    offsetSaveTimers[vid] = setTimeout(() => {
+      delete offsetSaveTimers[vid];
       gmFetch(`${SERVER_URL}/api/companion/offset`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -315,6 +322,8 @@
   let songData = null;
   let hasLyricsForVideo = false;
   let isFetchingLyrics = false;
+  let inFlightFetchId = 0;
+  let inFlightVideoId = '';
   let currentVideoId = '';
   let activeLineIndex = -1;
   let isDragging = false;
@@ -322,6 +331,15 @@
   let initialPos = { x: 0, y: 0 };
   let lastSyncPostTime = 0;
   let showSettingsDrawer = false;
+  let showFlagDrawer = false;
+  let selectedFlagIssues = new Set();
+  let fetchStartedAt = 0;
+  let activeJobStage = '';
+  let lastActiveJobVideoId = '';
+  let pendingRefetchForVideo = '';
+  let lastLyricsVersion = null;
+  let attemptedLyricsVersion = null;
+  let smoothRafId = 0;
   let boundVideo = null;
 
   function getVideoId() {
@@ -750,17 +768,69 @@
       width: var(--solang-progress-width);
       height: var(--solang-progress-height);
       background: rgba(255, 255, 255, 0.16);
-      border-radius: 9999px;
+      border-radius: var(--solang-progress-radius, 8px);
       margin: calc(var(--solang-line-gap) + 3px) auto 0;
       overflow: hidden;
       position: relative;
     }
     .solang-line-progress-fill {
       height: 100%;
+      width: 100%;
       background: var(--solang-accent-color);
       box-shadow: 0 0 8px var(--solang-accent-color);
-      width: 0%;
-      transition: width 0.08s linear;
+      border-radius: var(--solang-progress-radius, 8px);
+      transform-origin: left center;
+      transform: scaleX(0);
+      will-change: transform;
+      transition: none;
+    }
+    .solang-line-progress-wrap.solang-progress-solid .solang-line-progress-fill {
+      box-shadow: none;
+    }
+    .solang-line-progress-wrap.solang-progress-gradient .solang-line-progress-fill {
+      background: linear-gradient(90deg, var(--solang-accent-color), var(--solang-roman-color, #38bdf8), var(--solang-english-color, #f0abfc));
+      box-shadow: 0 0 8px var(--solang-accent-color);
+    }
+    .solang-line-progress-wrap.solang-progress-minimal {
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .solang-line-progress-wrap.solang-progress-minimal .solang-line-progress-fill {
+      box-shadow: none;
+      opacity: 0.72;
+    }
+
+    /* In-Player Flag Issue Picker */
+    .solang-flag-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+      margin: 6px 0;
+    }
+    .solang-flag-chip {
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      color: #cbd5e1;
+      border-radius: 6px;
+      padding: 4px 6px;
+      font-size: 10px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .solang-flag-chip.solang-btn-active {
+      background: rgba(245, 158, 11, 0.25);
+      border-color: rgba(245, 158, 11, 0.75);
+      color: #fef3c7;
+    }
+    .solang-flag-note {
+      width: 100%;
+      box-sizing: border-box;
+      background: rgba(2, 6, 23, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      border-radius: 6px;
+      color: #f8fafc;
+      font-size: 10px;
+      padding: 5px 7px;
+      margin-bottom: 6px;
     }
 
     /* In-Player Settings Drawer */
@@ -802,6 +872,7 @@
       <div class="solang-actions">
         <span id="solang-status-pill" class="solang-status-pill solang-status-offline">Connecting...</span>
         <span id="solang-offset-indicator" style="font-size:10px;font-family:monospace;color:#64748b;display:none;">±0.0s</span>
+        <button id="solang-btn-lock" class="solang-btn-icon" title="Lock sync & lyrics for this video">🔓</button>
         <button id="solang-btn-flag-wrong" class="solang-btn-icon" title="Flag wrong lyrics for this video">🚩</button>
         <button id="solang-btn-settings" class="solang-btn-icon" title="Quick Settings">⚙</button>
         <button id="solang-btn-reset-pos" class="solang-btn-icon" title="Reset Position to Center Bottom">⟲</button>
@@ -817,6 +888,24 @@
         <div class="solang-line-progress-fill" id="solang-progress-fill"></div>
       </div>
       <div class="solang-next-line" id="solang-next-line"></div>
+    </div>
+
+    <!-- Flag Wrong Lyrics Issue Picker Drawer -->
+    <div class="solang-drawer" id="solang-flag-drawer">
+      <div style="font-size:10px;font-weight:700;color:#fcd34d;">What's wrong with these lyrics?</div>
+      <div class="solang-flag-grid" id="solang-flag-grid">
+        <button type="button" class="solang-flag-chip" data-issue="wrong_song">Wrong song / artist</button>
+        <button type="button" class="solang-flag-chip" data-issue="wrong_timing">Timing / sync off</button>
+        <button type="button" class="solang-flag-chip" data-issue="wrong_lyrics">Wrong lyrics</button>
+        <button type="button" class="solang-flag-chip" data-issue="wrong_translation">Bad / missing English</button>
+        <button type="button" class="solang-flag-chip" data-issue="missing_verses">Missing verses</button>
+        <button type="button" class="solang-flag-chip" data-issue="wrong_video">Wrong video / version</button>
+      </div>
+      <input type="text" id="solang-flag-note" class="solang-flag-note" maxlength="300" placeholder="Optional note (e.g. '4s late', 'ENHYPEN Bite Me cover')" />
+      <div style="display:flex;justify-content:flex-end;gap:6px;">
+        <button type="button" class="solang-btn-icon" id="solang-flag-cancel">Cancel</button>
+        <button type="button" class="solang-btn-icon solang-btn-active" id="solang-flag-submit">Submit Flag</button>
+      </div>
     </div>
 
     <!-- Quick Settings Drawer -->
@@ -950,45 +1039,161 @@
   // Settings & Toggles
   const btnSettings = overlay.querySelector('#solang-btn-settings');
   const drawer = overlay.querySelector('#solang-settings-drawer');
-  btnSettings.addEventListener('click', (e) => {
-    e.stopPropagation();
-    showSettingsDrawer = !showSettingsDrawer;
-    drawer.classList.toggle('solang-drawer-open', showSettingsDrawer);
-    overlay.classList.toggle('solang-drawer-open', showSettingsDrawer);
-    btnSettings.classList.toggle('solang-btn-active', showSettingsDrawer);
-  });
+  const btnLock = overlay.querySelector('#solang-btn-lock');
+  function updateLockButton() {
+    if (!btnLock) return;
+    const isLocked = Boolean(songData && songData.locked);
+    btnLock.textContent = isLocked ? '🔒' : '🔓';
+    btnLock.classList.toggle('solang-btn-active', isLocked);
+    btnLock.title = isLocked
+      ? 'Locked: sync & lyrics are protected (click to unlock)'
+      : 'Lock sync & lyrics for this video';
+  }
 
-  const btnFlagWrong = overlay.querySelector('#solang-btn-flag-wrong');
-  if (btnFlagWrong) {
-    btnFlagWrong.addEventListener('click', (e) => {
+  if (btnLock) {
+    btnLock.addEventListener('click', (e) => {
       e.stopPropagation();
       const vid = getVideoId() || currentVideoId;
-      if (!vid) return;
+      if (!vid || !songData) return;
+      const nextLocked = !Boolean(songData.locked);
       const trackInfo = overlay.querySelector('#solang-track-info');
-      btnFlagWrong.disabled = true;
-      gmFetch(`${SERVER_URL}/api/companion/flag-wrong`, {
+      btnLock.disabled = true;
+      gmFetch(`${SERVER_URL}/api/companion/lock`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ videoId: vid, reason: 'Marked wrong from YouTube overlay' })
+        body: JSON.stringify({ videoId: vid, locked: nextLocked })
       }).then(async (res) => {
         if (res && res.ok) {
-          btnFlagWrong.textContent = '✓';
-          btnFlagWrong.classList.add('solang-btn-active');
-          if (trackInfo) trackInfo.textContent = 'Flagged wrong lyrics for review';
-          setTimeout(() => {
-            btnFlagWrong.textContent = '🚩';
-            btnFlagWrong.classList.remove('solang-btn-active');
-            btnFlagWrong.disabled = false;
-          }, 2500);
-        } else {
-          if (trackInfo) trackInfo.textContent = 'Could not flag lyrics';
-          btnFlagWrong.disabled = false;
+          songData.locked = nextLocked;
+          updateLockButton();
+          if (trackInfo) trackInfo.textContent = nextLocked ? 'Locked sync & lyrics' : 'Unlocked for edits';
+        } else if (trackInfo) {
+          trackInfo.textContent = 'Could not update lock';
         }
       }).catch(() => {
         if (trackInfo) trackInfo.textContent = 'Solang (:3000) not reachable';
-        btnFlagWrong.disabled = false;
+      }).finally(() => {
+        btnLock.disabled = false;
       });
     });
+  }
+
+  const btnFlagWrong = overlay.querySelector('#solang-btn-flag-wrong');
+  const flagDrawer = overlay.querySelector('#solang-flag-drawer');
+  const flagNoteInput = overlay.querySelector('#solang-flag-note');
+  const flagCancelBtn = overlay.querySelector('#solang-flag-cancel');
+  const flagSubmitBtn = overlay.querySelector('#solang-flag-submit');
+  const flagChips = overlay.querySelectorAll('.solang-flag-chip');
+
+  const closeFlagDrawer = () => {
+    showFlagDrawer = false;
+    if (flagDrawer) flagDrawer.classList.remove('solang-drawer-open');
+    overlay.classList.toggle('solang-drawer-open', showSettingsDrawer || showFlagDrawer);
+    if (btnFlagWrong) btnFlagWrong.classList.remove('solang-btn-active');
+  };
+
+  btnSettings.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!showSettingsDrawer && showFlagDrawer) closeFlagDrawer();
+    showSettingsDrawer = !showSettingsDrawer;
+    drawer.classList.toggle('solang-drawer-open', showSettingsDrawer);
+    overlay.classList.toggle('solang-drawer-open', showSettingsDrawer || showFlagDrawer);
+    btnSettings.classList.toggle('solang-btn-active', showSettingsDrawer);
+  });
+
+  if (btnFlagWrong && flagDrawer) {
+    flagChips.forEach((chip) => {
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const key = chip.getAttribute('data-issue');
+        if (!key) return;
+        if (selectedFlagIssues.has(key)) selectedFlagIssues.delete(key);
+        else selectedFlagIssues.add(key);
+        chip.classList.toggle('solang-btn-active', selectedFlagIssues.has(key));
+      });
+    });
+
+    if (flagNoteInput) {
+      flagNoteInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter' && flagSubmitBtn) {
+          e.preventDefault();
+          flagSubmitBtn.click();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closeFlagDrawer();
+        }
+      });
+      ['keyup', 'keypress', 'click'].forEach((evt) => {
+        flagNoteInput.addEventListener(evt, (e) => e.stopPropagation());
+      });
+    }
+
+    if (flagCancelBtn) {
+      flagCancelBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeFlagDrawer();
+      });
+    }
+
+    btnFlagWrong.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!showFlagDrawer && showSettingsDrawer) {
+        showSettingsDrawer = false;
+        drawer.classList.remove('solang-drawer-open');
+        btnSettings.classList.remove('solang-btn-active');
+      }
+      showFlagDrawer = !showFlagDrawer;
+      flagDrawer.classList.toggle('solang-drawer-open', showFlagDrawer);
+      overlay.classList.toggle('solang-drawer-open', showSettingsDrawer || showFlagDrawer);
+      btnFlagWrong.classList.toggle('solang-btn-active', showFlagDrawer);
+    });
+
+    if (flagSubmitBtn) {
+      flagSubmitBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const vid = getVideoId() || currentVideoId;
+        if (!vid) return;
+        const issues = Array.from(selectedFlagIssues);
+        const note = flagNoteInput ? flagNoteInput.value.trim() : '';
+        const trackInfo = overlay.querySelector('#solang-track-info');
+        if (issues.length === 0 && !note) {
+          if (trackInfo) trackInfo.textContent = 'Pick at least one issue or enter a note';
+          return;
+        }
+        flagSubmitBtn.disabled = true;
+        btnFlagWrong.disabled = true;
+        gmFetch(`${SERVER_URL}/api/companion/flag-wrong`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ videoId: vid, issues, note })
+        }).then(async (res) => {
+          if (res && res.ok) {
+            selectedFlagIssues.clear();
+            flagChips.forEach((c) => c.classList.remove('solang-btn-active'));
+            if (flagNoteInput) flagNoteInput.value = '';
+            closeFlagDrawer();
+            btnFlagWrong.textContent = '✓';
+            btnFlagWrong.classList.add('solang-btn-active');
+            if (trackInfo) trackInfo.textContent = 'Flagged for review';
+            setTimeout(() => {
+              btnFlagWrong.textContent = '🚩';
+              btnFlagWrong.classList.remove('solang-btn-active');
+              btnFlagWrong.disabled = false;
+              flagSubmitBtn.disabled = false;
+            }, 2500);
+          } else {
+            if (trackInfo) trackInfo.textContent = 'Could not flag lyrics';
+            btnFlagWrong.disabled = false;
+            flagSubmitBtn.disabled = false;
+          }
+        }).catch(() => {
+          if (trackInfo) trackInfo.textContent = 'Solang (:3000) not reachable';
+          btnFlagWrong.disabled = false;
+          flagSubmitBtn.disabled = false;
+        });
+      });
+    }
   }
 
   const btnClose = overlay.querySelector('#solang-btn-close');
@@ -1049,6 +1254,11 @@
   function adjustOffset(delta) {
     const vid = getVideoId() || currentVideoId;
     if (!vid) return;
+    if (songData && songData.locked) {
+      const trackInfo = overlay.querySelector('#solang-track-info');
+      if (trackInfo) trackInfo.textContent = 'Video is locked — unlock (🔒) to nudge sync';
+      return;
+    }
     const next = Math.round((getActiveOffset(vid) + delta) * 10) / 10;
     settings.videoOffsets[vid] = next;
     setStored('settings', settings);
@@ -1064,6 +1274,11 @@
   overlay.querySelector('#solang-nudge-reset').addEventListener('click', () => {
     const vid = getVideoId() || currentVideoId;
     if (!vid) return;
+    if (songData && songData.locked) {
+      const trackInfo = overlay.querySelector('#solang-track-info');
+      if (trackInfo) trackInfo.textContent = 'Video is locked — unlock (🔒) to reset sync';
+      return;
+    }
     settings.videoOffsets[vid] = 0.0;
     setStored('settings', settings);
     applySettings();
@@ -1130,7 +1345,13 @@
     }
 
     const progressWrapEl = overlay.querySelector('.solang-line-progress-wrap');
-    if (progressWrapEl) progressWrapEl.style.display = settings.showProgressBar !== false ? 'block' : 'none';
+    if (progressWrapEl) {
+      progressWrapEl.style.display = settings.showProgressBar !== false ? 'block' : 'none';
+      const pStyle = settings.progressStyle || 'glow';
+      progressWrapEl.classList.toggle('solang-progress-solid', pStyle === 'solid');
+      progressWrapEl.classList.toggle('solang-progress-gradient', pStyle === 'gradient');
+      progressWrapEl.classList.toggle('solang-progress-minimal', pStyle === 'minimal');
+    }
 
     // Apply Solang-managed appearance CSS variables
     const bgAlpha = Math.max(0, Math.min(100, Number(settings.bgOpacity ?? 72))) / 100;
@@ -1143,6 +1364,7 @@
     const lineHeight = Math.max(1.1, Math.min(1.8, Number(settings.lineHeight ?? 1.35)));
     const progressHeight = Math.max(1, Math.min(6, Number(settings.progressHeight ?? 2)));
     const progressWidth = Math.max(30, Math.min(100, Number(settings.progressWidth ?? 60)));
+    const progressRadius = Math.max(0, Math.min(8, Number(settings.progressRadius ?? 8)));
     const marginV = Math.max(0, Math.min(180, Number(settings.verticalMargin ?? 36)));
     const fullscreenMarginV = Math.max(0, Math.min(180, Number(settings.fullscreenMargin ?? 56)));
     const textScale = Math.max(75, Math.min(150, Number(settings.textScale ?? 100))) / 100;
@@ -1182,6 +1404,7 @@
     overlay.style.setProperty('--solang-english-transform', settings.englishTransform || 'none');
     overlay.style.setProperty('--solang-progress-height', `${progressHeight}px`);
     overlay.style.setProperty('--solang-progress-width', `${progressWidth}%`);
+    overlay.style.setProperty('--solang-progress-radius', `${progressRadius}px`);
     overlay.style.setProperty('--solang-windowed-margin-v', `${marginV}px`);
     overlay.style.setProperty('--solang-fullscreen-margin-v', `${fullscreenMarginV}px`);
     overlay.style.setProperty('--solang-windowed-scale', String(textScale));
@@ -1211,7 +1434,7 @@
       const stageEl = overlay.querySelector('.solang-lyrics-stage');
       if (stageEl) stageEl.classList.remove('solang-line-enter');
     }
-    overlay.classList.toggle('solang-drawer-open', showSettingsDrawer);
+    overlay.classList.toggle('solang-drawer-open', showSettingsDrawer || showFlagDrawer);
     if (btnToggleBg) {
       btnToggleBg.classList.toggle('solang-btn-active', settings.bgMode !== 'none');
       btnToggleBg.textContent = settings.bgMode === 'none' ? 'No Box' : 'Glass';
@@ -1257,34 +1480,47 @@
   }
 
   // 4. Fetch Lyrics from Solang Server via privileged gmFetch
-  async function fetchLyrics(videoId) {
+  async function fetchLyrics(videoId, options = {}) {
     if (!videoId) return;
+    const silent = Boolean(options && options.silent);
+    if (isFetchingLyrics && inFlightVideoId === videoId) {
+      pendingRefetchForVideo = videoId;
+      return;
+    }
+    const myFetchId = ++inFlightFetchId;
+    inFlightVideoId = videoId;
     const statusPill = overlay.querySelector('#solang-status-pill');
     const trackInfo = overlay.querySelector('#solang-track-info');
     const topDot = topBtn.querySelector('#solang-top-status-dot');
 
     try {
-      if (statusPill) {
-        statusPill.className = 'solang-status-pill';
-        statusPill.style.color = '#38bdf8';
-        statusPill.style.border = '1px solid rgba(56, 189, 248, 0.4)';
-        statusPill.textContent = 'Syncing...';
+      if (!silent) {
+        if (statusPill) {
+          statusPill.className = 'solang-status-pill';
+          statusPill.style.color = '#38bdf8';
+          statusPill.style.border = '1px solid rgba(56, 189, 248, 0.4)';
+          statusPill.textContent = 'Syncing...';
+        }
+        if (topDot) topDot.className = 'solang-top-status-dot syncing';
+        if (trackInfo) trackInfo.textContent = 'Resolving lyrics & timing...';
       }
-      if (topDot) topDot.className = 'solang-top-status-dot syncing';
-
-      if (trackInfo) trackInfo.textContent = 'Resolving lyrics & timing...';
       isFetchingLyrics = true;
-      applySettings();
-      const res = await gmFetch(`${SERVER_URL}/api/companion/lyrics?videoId=${encodeURIComponent(videoId)}`, { timeout: 45000 });
-      if (currentVideoId !== videoId) return;
-      isFetchingLyrics = false;
+      fetchStartedAt = Date.now();
+      updateTopStatusLabel();
+      if (!silent) applySettings();
+      const res = await gmFetch(`${SERVER_URL}/api/companion/lyrics?videoId=${encodeURIComponent(videoId)}`, { timeout: 120000 });
+      if (currentVideoId !== videoId || myFetchId !== inFlightFetchId) return;
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        if (currentVideoId !== videoId) return;
+        if (currentVideoId !== videoId || myFetchId !== inFlightFetchId) return;
         if (data && data.success && data.lyrics?.length) {
           songData = data;
           hasLyricsForVideo = true;
           currentVideoId = videoId;
+          if (typeof data.lyricsVersion === 'number') {
+            lastLyricsVersion = data.lyricsVersion;
+            attemptedLyricsVersion = data.lyricsVersion;
+          }
           activeLineIndex = -1;
           // If the server's offset is exactly what our last confirmed save wrote, the local nudge is already in it:
           // restart it at 0 so it isn't counted twice. Otherwise (cache-only song, failed or unanswered save)
@@ -1303,11 +1539,14 @@
           }
           if (topDot) topDot.className = 'solang-top-status-dot connected';
           if (trackInfo) trackInfo.textContent = `${data.title || 'Song'} • ${data.artist || 'Artist'}`;
+          updateLockButton();
           applySettings();
           updateLyrics(getVideo()?.currentTime || 0);
           return;
         }
       }
+
+      if (silent && hasLyricsForVideo) return;
 
       // No lyrics found — close the overlay without touching saved visibility preference
       songData = null;
@@ -1331,10 +1570,10 @@
       if (roman) roman.textContent = 'Check Solang Studio to import or generate timing';
       if (english) english.textContent = '';
       if (nextLineEl) nextLineEl.textContent = '';
-      if (progress) progress.style.width = '0%';
+      if (progress) progress.style.transform = 'scaleX(0)';
     } catch (e) {
-      if (currentVideoId !== videoId) return;
-      isFetchingLyrics = false;
+      if (currentVideoId !== videoId || myFetchId !== inFlightFetchId) return;
+      if (silent && hasLyricsForVideo) return;
       songData = null;
       hasLyricsForVideo = false;
       activeLineIndex = -1;
@@ -1347,7 +1586,65 @@
       }
       if (topDot) topDot.className = 'solang-top-status-dot offline';
       if (trackInfo) trackInfo.textContent = 'Solang (:3000) not reachable';
+    } finally {
+      if (myFetchId === inFlightFetchId) {
+        isFetchingLyrics = false;
+        fetchStartedAt = 0;
+        inFlightVideoId = '';
+        updateTopStatusLabel();
+      }
+      if (currentVideoId === videoId && pendingRefetchForVideo === videoId) {
+        pendingRefetchForVideo = '';
+        fetchLyrics(videoId, { silent: hasLyricsForVideo });
+      }
     }
+  }
+
+  function updateTopStatusLabel() {
+    if (!topBtn) return;
+    const labelEl = topBtn.querySelector('.solang-top-label');
+    if (!labelEl) return;
+    if (isFetchingLyrics || activeJobStage) {
+      const stageMap = {
+        linking: 'Linking',
+        generating: 'Generating',
+        aligning: 'Aligning'
+      };
+      const label = stageMap[activeJobStage] || 'Syncing';
+      const elapsed = fetchStartedAt ? Math.max(0, Math.floor((Date.now() - fetchStartedAt) / 1000)) : 0;
+      labelEl.textContent = elapsed > 0 ? `${label}… ${elapsed}s` : `${label}…`;
+    } else {
+      labelEl.textContent = 'Solang';
+    }
+  }
+
+  function stopSmoothLoop() {
+    if (smoothRafId) {
+      cancelAnimationFrame(smoothRafId);
+      smoothRafId = 0;
+    }
+  }
+
+  function startSmoothLoop() {
+    if (smoothRafId) return;
+    const tick = () => {
+      const video = getVideo();
+      if (
+        !video ||
+        video.paused ||
+        video.ended ||
+        !songData ||
+        !songData.lyrics?.length ||
+        settings.progressSmooth === false ||
+        document.hidden
+      ) {
+        smoothRafId = 0;
+        return;
+      }
+      updateLyrics(video.currentTime);
+      smoothRafId = requestAnimationFrame(tick);
+    };
+    smoothRafId = requestAnimationFrame(tick);
   }
 
   // 5. Update Lyrics in Real-Time
@@ -1363,8 +1660,10 @@
     const nextLineEl = overlay.querySelector('#solang-next-line');
     const progressFill = overlay.querySelector('#solang-progress-fill');
 
-    // Find current active lyric line
+    const INTRO_LEAD_IN_SECONDS = 2.0;
     let foundIndex = -1;
+    let waitState = null; // { mode: 'intro' | 'break', remainingSec: number }
+
     for (let i = 0; i < songData.lyrics.length; i++) {
       const line = songData.lyrics[i];
       if (effTime >= line.startTime && effTime <= line.endTime) {
@@ -1372,9 +1671,17 @@
         break;
       }
       if (effTime < line.startTime) {
-        // Between lines: show the upcoming line in dim state
-        if (i > 0 && effTime - songData.lyrics[i - 1].endTime < 3.0) {
+        const untilNext = line.startTime - effTime;
+        if (i === 0 && untilNext > INTRO_LEAD_IN_SECONDS) {
+          // Intro: keep first line hidden until just before singing starts, showing a loaded/ready cue
+          foundIndex = -1;
+          waitState = { mode: 'intro', remainingSec: Math.ceil(untilNext) };
+        } else if (i > 0 && effTime - songData.lyrics[i - 1].endTime < 3.0) {
           foundIndex = i - 1;
+        } else if (i > 0 && untilNext > INTRO_LEAD_IN_SECONDS) {
+          // Long instrumental break: wait until just before the next line starts
+          foundIndex = -1;
+          waitState = { mode: 'break', remainingSec: Math.ceil(untilNext) };
         } else {
           foundIndex = i;
         }
@@ -1382,8 +1689,26 @@
       }
     }
 
-    if (foundIndex === -1 && effTime >= songData.lyrics[songData.lyrics.length - 1].endTime) {
+    if (foundIndex === -1 && !waitState && effTime >= songData.lyrics[songData.lyrics.length - 1].endTime) {
       foundIndex = songData.lyrics.length - 1;
+    }
+
+    if (waitState) {
+      const waitKey = waitState.mode === 'intro' ? -2 : -3;
+      activeLineIndex = waitKey;
+      const waitLabel = waitState.mode === 'intro' ? '♪ Lyrics ready' : '♪ Instrumental';
+      const countdown = waitState.mode === 'intro'
+        ? `Starting in ${waitState.remainingSec}s`
+        : `Next line in ${waitState.remainingSec}s`;
+      if (hangulEl) hangulEl.textContent = waitLabel;
+      if (romanEl) romanEl.textContent = '';
+      if (englishEl) englishEl.textContent = countdown;
+      if (nextLineEl) nextLineEl.textContent = '';
+      // Keep the ready indicator visible during the intro even when hideWhenIdle is enabled
+      const shouldHideIdle = waitState.mode === 'break' && Boolean(settings.hideWhenIdle);
+      overlay.classList.toggle('solang-idle', shouldHideIdle);
+      if (progressFill) progressFill.style.transform = 'scaleX(0)';
+      return;
     }
 
     if (foundIndex !== -1 && foundIndex !== activeLineIndex) {
@@ -1418,12 +1743,12 @@
       if (progressFill) {
         const duration = Math.max(0.5, curLine.endTime - curLine.startTime);
         const elapsed = Math.max(0, effTime - curLine.startTime);
-        const pct = Math.min(100, Math.max(0, (elapsed / duration) * 100));
-        progressFill.style.width = `${pct}%`;
+        const ratio = Math.min(1, Math.max(0, elapsed / duration));
+        progressFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
       }
     } else {
       overlay.classList.toggle('solang-idle', Boolean(settings.hideWhenIdle));
-      if (progressFill) progressFill.style.width = '0%';
+      if (progressFill) progressFill.style.transform = 'scaleX(0)';
     }
   }
 
@@ -1448,6 +1773,7 @@
         ended: Boolean(video && video.ended),
         hasFocus: typeof document.hasFocus === 'function' ? document.hasFocus() : false,
         clientLabel: SOLANG_CONFIG.label || 'Core',
+        clientVersion: SOLANG_CONFIG.version || '',
         globalOffset: vid ? ((songData?.globalOffset || 0) + getActiveOffset(vid)) : null
       })
     }).then(async (res) => {
@@ -1461,6 +1787,35 @@
           const data = await res.json();
           if (data && data.settings && typeof data.settings === 'object') {
             applyServerSettings(data.settings);
+          }
+          if (data && Array.isArray(data.activeJobs)) {
+            const curJob = vid ? data.activeJobs.find((j) => j && j.videoId === vid) : null;
+            const wasActiveForVid = Boolean(vid && activeJobStage && lastActiveJobVideoId === vid);
+            activeJobStage = curJob ? String(curJob.stage || '') : '';
+            lastActiveJobVideoId = curJob && vid ? vid : '';
+            updateTopStatusLabel();
+            // When a background intake/auto-fix job finishes for this video, immediately re-fetch lyrics
+            if (wasActiveForVid && !curJob && vid === currentVideoId) {
+              if (isFetchingLyrics) {
+                pendingRefetchForVideo = vid;
+              } else {
+                fetchLyrics(vid, { silent: hasLyricsForVideo });
+              }
+            }
+          }
+          // Level-triggered catch-up: never miss newly generated/updated lyrics even if SSE dropped
+          // or a background job finished while another fetch was in flight.
+          if (data && typeof data.lyricsVersion === 'number' && vid && vid === currentVideoId) {
+            const missingLyrics = !hasLyricsForVideo && data.lyricsVersion !== attemptedLyricsVersion;
+            const updatedLyrics = hasLyricsForVideo && lastLyricsVersion !== null && data.lyricsVersion > lastLyricsVersion;
+            if (missingLyrics || updatedLyrics) {
+              attemptedLyricsVersion = data.lyricsVersion;
+              if (isFetchingLyrics) {
+                pendingRefetchForVideo = vid;
+              } else {
+                fetchLyrics(vid, { silent: hasLyricsForVideo });
+              }
+            }
           }
           if (
             data &&
@@ -1548,6 +1903,7 @@
 
     video.addEventListener('timeupdate', () => {
       updateLyrics(video.currentTime);
+      if (!video.paused && settings.progressSmooth !== false) startSmoothLoop();
       const now = Date.now();
       if (now - lastSyncPostTime > 250) {
         lastSyncPostTime = now;
@@ -1565,8 +1921,14 @@
       sendSync(video, true);
     });
 
-    video.addEventListener('play', () => sendSync(video, true));
-    video.addEventListener('pause', () => sendSync(video, true));
+    video.addEventListener('play', () => {
+      startSmoothLoop();
+      sendSync(video, true);
+    });
+    video.addEventListener('pause', () => {
+      stopSmoothLoop();
+      sendSync(video, true);
+    });
     video.addEventListener('ratechange', () => sendSync(video, true));
   }
 
@@ -1587,7 +1949,14 @@
       songData = null;
       hasLyricsForVideo = false;
       isFetchingLyrics = false;
+      lastLyricsVersion = null;
+      attemptedLyricsVersion = null;
       activeLineIndex = -1;
+      updateLockButton();
+      selectedFlagIssues.clear();
+      flagChips.forEach((c) => c.classList.remove('solang-btn-active'));
+      if (flagNoteInput) flagNoteInput.value = '';
+      if (showFlagDrawer) closeFlagDrawer();
       applySettings();
       fetchLyrics(vid);
     }
@@ -1612,13 +1981,118 @@
   window.addEventListener('popstate', checkVideoChange);
 
   // Poll video changes and maintain continuous heartbeat even when paused or on YouTube homepage
-  setInterval(checkVideoChange, 500);
+  setInterval(() => {
+    checkVideoChange();
+    if (isFetchingLyrics || activeJobStage) updateTopStatusLabel();
+  }, 500);
   setInterval(() => sendSync(getVideo()), 400);
+
+  // Progressive-enhancement SSE listener for instant settings, offset, and lock sync.
+  // Browsers that block loopback EventSource from HTTPS YouTube gracefully keep the 400ms sync loop.
+  let solangEventSource = null;
+  let sseReconnectTimer = null;
+  let sseReconnectDelayMs = 3000;
+  let sseSawError = false;
+  function connectCompanionEvents() {
+    if (typeof EventSource === 'undefined' || solangEventSource) return;
+    let openedOnce = false;
+    try {
+      const es = new EventSource(`${SERVER_URL}/api/companion/events`);
+      solangEventSource = es;
+      es.addEventListener('ready', () => {
+        const wasReconnect = sseSawError || sseReconnectDelayMs > 3000;
+        openedOnce = true;
+        sseSawError = false;
+        sseReconnectDelayMs = 3000;
+        // If we reconnected after a blip/restart and this video still lacks lyrics, pull once immediately.
+        const vid = currentVideoId || getVideoId();
+        if (wasReconnect && vid && !hasLyricsForVideo && !isFetchingLyrics) {
+          fetchLyrics(vid, { silent: false });
+        }
+      });
+      es.addEventListener('settings', (evt) => {
+        try {
+          const next = JSON.parse(evt.data);
+          if (!next || typeof next !== 'object') return;
+          applyServerSettings(next);
+          updateLyrics(getVideo()?.currentTime || 0);
+        } catch (_) {}
+      });
+      es.addEventListener('offset', (evt) => {
+        try {
+          const payload = JSON.parse(evt.data);
+          const vid = currentVideoId || getVideoId();
+          if (payload && payload.videoId === vid && typeof payload.globalOffset === 'number' && Number.isFinite(payload.globalOffset)) {
+            if (songData) songData.globalOffset = payload.globalOffset;
+            if (!settings.videoOffsets || typeof settings.videoOffsets !== 'object') settings.videoOffsets = {};
+            settings.videoOffsets[vid] = 0;
+            if (settings.savedOffsets && typeof settings.savedOffsets === 'object') {
+              delete settings.savedOffsets[vid];
+            }
+            setStored('settings', settings);
+            applySettings();
+            updateLyrics(getVideo()?.currentTime || 0);
+          }
+        } catch (_) {}
+      });
+      es.addEventListener('lyrics_ready', (evt) => {
+        try {
+          const payload = JSON.parse(evt.data);
+          const vid = currentVideoId || getVideoId();
+          if (payload && payload.videoId && payload.videoId === vid) {
+            if (isFetchingLyrics) {
+              pendingRefetchForVideo = vid;
+            } else {
+              fetchLyrics(vid, { silent: hasLyricsForVideo });
+            }
+          }
+        } catch (_) {}
+      });
+      es.addEventListener('lock', (evt) => {
+        try {
+          const payload = JSON.parse(evt.data);
+          const vid = currentVideoId || getVideoId();
+          if (payload && payload.videoId === vid && songData) {
+            songData.locked = Boolean(payload.locked);
+            updateLockButton();
+          }
+        } catch (_) {}
+      });
+      es.onerror = () => {
+        sseSawError = true;
+        if (!openedOnce) {
+          try { es.close(); } catch (_) {}
+          solangEventSource = null;
+          if (!sseReconnectTimer) {
+            const delay = sseReconnectDelayMs;
+            sseReconnectDelayMs = Math.min(30000, sseReconnectDelayMs * 2);
+            sseReconnectTimer = setTimeout(() => {
+              sseReconnectTimer = null;
+              connectCompanionEvents();
+            }, delay);
+          }
+        }
+      };
+    } catch (_) {
+      solangEventSource = null;
+    }
+  }
+  window.addEventListener('beforeunload', () => {
+    if (sseReconnectTimer) {
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = null;
+    }
+    if (solangEventSource) {
+      try { solangEventSource.close(); } catch (_) {}
+      solangEventSource = null;
+    }
+  });
 
   // Initial attach
   mountInPlayerHUD();
   applySettings();
   checkVideoChange();
   sendSync(getVideo());
+  connectCompanionEvents();
 })();
 
