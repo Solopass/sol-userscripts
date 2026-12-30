@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.5
+// @version      1.9.6
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.5' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.6' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -152,13 +152,21 @@
     showHangul: true,
     showRoman: false,
     showEnglish: true,
+    showPrevLine: false,
     showNextLine: true,
     showProgressBar: true,
     bgMode: 'glass', // glass, none
+    bgStyle: 'solid', // solid, gradient, fade
+    bgGradientAngle: '180deg', // 180deg, 135deg, 90deg
+    bgColor: '#080c18',
+    bgColor2: '#1e1b4b',
     bgOpacity: 72, // 0..100
     bgBlur: 0, // 0..20 px
+    borderColor: '#ffffff',
+    borderWidth: 1, // 0..4 px
     borderOpacity: 18, // 0..100
     borderRadius: 16, // 0..28 px
+    boxShadowOpacity: 75, // 0..100 %
     paddingX: 20, // 8..48 px
     paddingY: 8, // 4..24 px
     dockPosition: 'bottom', // bottom, top
@@ -173,7 +181,9 @@
     globalDefaultOffset: 0, // -5..5 s
     fontSize: 'md', // sm, md, lg, xl
     textScale: 100, // 75..150 %
+    romanScale: 100, // 70..130 %
     englishScale: 100, // 70..130 %
+    englishOpacity: 92, // 40..100 %
     fontFamily: 'system', // system, noto, pretendard, rounded, mono
     fontWeight: 'extrabold', // medium, bold, extrabold
     letterSpacing: -0.01, // -0.05..0.15 em
@@ -182,6 +192,8 @@
     maxLines: 'auto', // auto, single
     lineTransition: 'none', // none, fade, slide
     edgeStyle: 'shadow', // none, shadow, outline, glow
+    outlineWidth: 1.5, // 0.5..4 px
+    shadowStrength: 90, // 0..100 %
     lineGap: 3, // 0..16 px
     progressHeight: 2, // 1..6 px
     progressWidth: 60, // 30..100 %
@@ -189,6 +201,7 @@
     progressStyle: 'glow', // glow, solid, gradient, minimal
     progressSmooth: true,
     englishItalic: true,
+    prevLineOpacity: 45, // 15..90 %
     nextLineOpacity: 55, // 20..100 %
     hangulColor: '#ffffff',
     romanColor: '#38bdf8',
@@ -217,13 +230,21 @@
     'showHangul',
     'showRoman',
     'showEnglish',
+    'showPrevLine',
     'showNextLine',
     'showProgressBar',
     'bgMode',
+    'bgStyle',
+    'bgGradientAngle',
+    'bgColor',
+    'bgColor2',
     'bgOpacity',
     'bgBlur',
+    'borderColor',
+    'borderWidth',
     'borderOpacity',
     'borderRadius',
+    'boxShadowOpacity',
     'paddingX',
     'paddingY',
     'dockPosition',
@@ -238,7 +259,9 @@
     'globalDefaultOffset',
     'fontSize',
     'textScale',
+    'romanScale',
     'englishScale',
+    'englishOpacity',
     'fontFamily',
     'fontWeight',
     'letterSpacing',
@@ -247,6 +270,8 @@
     'maxLines',
     'lineTransition',
     'edgeStyle',
+    'outlineWidth',
+    'shadowStrength',
     'lineGap',
     'progressHeight',
     'progressWidth',
@@ -254,6 +279,7 @@
     'progressStyle',
     'progressSmooth',
     'englishItalic',
+    'prevLineOpacity',
     'nextLineOpacity',
     'hangulColor',
     'romanColor',
@@ -284,6 +310,15 @@
     if (changed) {
       setStored('settings', settings);
       applySettings();
+      if (settings.progressSmooth === false) {
+        stopSmoothLoop();
+      } else {
+        const video = getVideo();
+        if (video && !video.paused && !video.ended) startSmoothLoop();
+      }
+      if (songData) {
+        updateLyrics(getVideo()?.currentTime || 0);
+      }
     }
   }
 
@@ -333,6 +368,10 @@
   let showSettingsDrawer = false;
   let showFlagDrawer = false;
   let selectedFlagIssues = new Set();
+  let flagScopeType = 'full'; // 'full' | 'from' | 'range'
+  let flagScopeStartSec = null;
+  let flagScopeEndSec = null;
+  let flagOffsetDelta = 0;
   let fetchStartedAt = 0;
   let activeJobStage = '';
   let lastActiveJobVideoId = '';
@@ -368,9 +407,14 @@
   styleEl.id = 'solang-karaoke-styles';
   styleEl.textContent = `
     #solang-karaoke-overlay {
+      --solang-bg-rgb: 8, 12, 24;
+      --solang-bg-paint: rgba(8, 12, 24, 0.72);
       --solang-bg-alpha: 0.72;
       --solang-blur: 0px;
+      --solang-border-rgb: 255, 255, 255;
+      --solang-border-width: 1px;
       --solang-border-alpha: 0.18;
+      --solang-box-shadow-alpha: 0.75;
       --solang-radius: 16px;
       --solang-pad-x: 20px;
       --solang-pad-y: 8px;
@@ -380,7 +424,9 @@
       --solang-windowed-scale: 1;
       --solang-fullscreen-scale: 1;
       --solang-scale: var(--solang-windowed-scale);
+      --solang-roman-scale: 1;
       --solang-english-scale: 1;
+      --solang-english-opacity: 0.92;
       --solang-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", "Malgun Gothic", sans-serif;
       --solang-weight: 800;
       --solang-letter-spacing: -0.01em;
@@ -389,15 +435,18 @@
       --solang-line-gap: 3px;
       --solang-progress-height: 2px;
       --solang-progress-width: 60%;
+      --solang-progress-radius: 8px;
       --solang-text-align: center;
       --solang-hangul-color: #ffffff;
       --solang-roman-color: #38bdf8;
       --solang-english-color: #cbd5e1;
       --solang-accent-color: #38bdf8;
+      --solang-prev-opacity: 0.45;
       --solang-next-opacity: 0.55;
       --solang-max-width: min(88%, 920px);
       --solang-english-style: italic;
       --solang-edge-shadow: 0 2px 10px rgba(0, 0, 0, 0.9), 0 0 15px rgba(255, 255, 255, 0.25);
+      --solang-text-stroke: 0px transparent;
 
       position: absolute;
       bottom: var(--solang-margin-v);
@@ -408,9 +457,9 @@
       max-width: var(--solang-max-width);
       padding: var(--solang-pad-y) var(--solang-pad-x) calc(var(--solang-pad-y) + 2px);
       border-radius: var(--solang-radius);
-      background: rgba(8, 12, 24, var(--solang-bg-alpha));
-      border: 1px solid rgba(255, 255, 255, calc(var(--solang-bg-alpha) * var(--solang-border-alpha)));
-      box-shadow: 0 10px 28px -10px rgba(0, 0, 0, calc(var(--solang-bg-alpha) * 0.75));
+      background: var(--solang-bg-paint);
+      border: var(--solang-border-width) solid rgba(var(--solang-border-rgb), calc(var(--solang-bg-alpha) * var(--solang-border-alpha)));
+      box-shadow: 0 10px 28px -10px rgba(0, 0, 0, calc(var(--solang-bg-alpha) * var(--solang-box-shadow-alpha)));
       color: #fff;
       font-family: var(--solang-font-family);
       user-select: none;
@@ -429,7 +478,7 @@
 
     #solang-karaoke-overlay.solang-bg-none:hover,
     #solang-karaoke-overlay.solang-bg-none.solang-drawer-open {
-      background: rgba(8, 12, 24, 0.78);
+      background: rgba(var(--solang-bg-rgb), 0.78);
       border-color: rgba(255, 255, 255, 0.14);
     }
 
@@ -676,19 +725,19 @@
 
     /* Responsive Font Size Presets (multiplied by --solang-scale) */
     .solang-size-sm .solang-hangul { font-size: calc(clamp(14px, 1.8vw, 22px) * var(--solang-scale)); line-height: 1.3; }
-    .solang-size-sm .solang-roman { font-size: calc(clamp(10px, 1.15vw, 14px) * var(--solang-scale)); line-height: 1.3; }
+    .solang-size-sm .solang-roman { font-size: calc(clamp(10px, 1.15vw, 14px) * var(--solang-scale) * var(--solang-roman-scale)); line-height: 1.3; }
     .solang-size-sm .solang-english { font-size: calc(clamp(9px, 1.0vw, 12px) * var(--solang-scale) * var(--solang-english-scale)); line-height: 1.3; }
 
     .solang-size-md .solang-hangul { font-size: calc(clamp(18px, 2.3vw, 30px) * var(--solang-scale)); line-height: 1.35; }
-    .solang-size-md .solang-roman { font-size: calc(clamp(11px, 1.35vw, 18px) * var(--solang-scale)); line-height: 1.35; }
+    .solang-size-md .solang-roman { font-size: calc(clamp(11px, 1.35vw, 18px) * var(--solang-scale) * var(--solang-roman-scale)); line-height: 1.35; }
     .solang-size-md .solang-english { font-size: calc(clamp(10px, 1.15vw, 15px) * var(--solang-scale) * var(--solang-english-scale)); line-height: 1.35; }
 
     .solang-size-lg .solang-hangul { font-size: calc(clamp(22px, 2.9vw, 38px) * var(--solang-scale)); line-height: 1.4; }
-    .solang-size-lg .solang-roman { font-size: calc(clamp(13px, 1.7vw, 22px) * var(--solang-scale)); line-height: 1.4; }
+    .solang-size-lg .solang-roman { font-size: calc(clamp(13px, 1.7vw, 22px) * var(--solang-scale) * var(--solang-roman-scale)); line-height: 1.4; }
     .solang-size-lg .solang-english { font-size: calc(clamp(11px, 1.4vw, 18px) * var(--solang-scale) * var(--solang-english-scale)); line-height: 1.4; }
 
     .solang-size-xl .solang-hangul { font-size: calc(clamp(26px, 3.5vw, 46px) * var(--solang-scale)); line-height: 1.45; }
-    .solang-size-xl .solang-roman { font-size: calc(clamp(15px, 2.0vw, 26px) * var(--solang-scale)); line-height: 1.45; }
+    .solang-size-xl .solang-roman { font-size: calc(clamp(15px, 2.0vw, 26px) * var(--solang-scale) * var(--solang-roman-scale)); line-height: 1.45; }
     .solang-size-xl .solang-english { font-size: calc(clamp(13px, 1.6vw, 21px) * var(--solang-scale) * var(--solang-english-scale)); line-height: 1.45; }
 
     /* Single-line truncation mode */
@@ -719,8 +768,22 @@
     .solang-hangul:empty,
     .solang-roman:empty,
     .solang-english:empty,
+    .solang-prev-line:empty,
     .solang-next-line:empty {
       display: none !important;
+    }
+
+    .solang-prev-line {
+      font-size: calc(12px * var(--solang-scale));
+      font-weight: 500;
+      color: var(--solang-hangul-color);
+      opacity: var(--solang-prev-opacity);
+      margin-bottom: calc(var(--solang-line-gap) + 1px);
+      letter-spacing: 0.01em;
+      text-shadow: var(--solang-edge-shadow);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .solang-hangul {
@@ -729,6 +792,8 @@
       line-height: var(--solang-line-height);
       color: var(--solang-hangul-color);
       text-shadow: var(--solang-edge-shadow);
+      -webkit-text-stroke: var(--solang-text-stroke);
+      paint-order: stroke fill;
       transition: color 0.15s ease;
     }
 
@@ -736,6 +801,8 @@
       font-weight: 600;
       color: var(--solang-roman-color);
       text-shadow: var(--solang-edge-shadow);
+      -webkit-text-stroke: var(--solang-text-stroke);
+      paint-order: stroke fill;
       margin-top: var(--solang-line-gap);
       letter-spacing: 0.01em;
     }
@@ -743,11 +810,13 @@
     .solang-english {
       font-weight: 400;
       color: var(--solang-english-color);
-      opacity: 0.92;
+      opacity: var(--solang-english-opacity);
       margin-top: var(--solang-line-gap);
       font-style: var(--solang-english-style);
       text-transform: var(--solang-english-transform);
       text-shadow: var(--solang-edge-shadow);
+      -webkit-text-stroke: var(--solang-text-stroke);
+      paint-order: stroke fill;
     }
 
     .solang-next-line {
@@ -882,6 +951,7 @@
     </div>
 
     <div class="solang-lyrics-stage">
+      <div class="solang-prev-line" id="solang-prev-line" style="display:none;"></div>
       <div class="solang-hangul" id="solang-hangul">Ready for playback</div>
       <div class="solang-roman" id="solang-roman">Starting Solang Engine...</div>
       <div class="solang-english" id="solang-english"></div>
@@ -902,7 +972,28 @@
         <button type="button" class="solang-flag-chip" data-issue="missing_verses">Missing verses</button>
         <button type="button" class="solang-flag-chip" data-issue="wrong_video">Wrong video / version</button>
       </div>
-      <input type="text" id="solang-flag-note" class="solang-flag-note" maxlength="300" placeholder="Optional note (e.g. '4s late', 'ENHYPEN Bite Me cover')" />
+      <div style="font-size:10px;font-weight:700;color:#cbd5e1;margin-top:2px;">Where is it wrong?</div>
+      <div class="solang-drawer-btn-group" id="solang-flag-scope-group" style="display:flex;gap:4px;flex-wrap:wrap;">
+        <button type="button" class="solang-btn-icon solang-btn-active" data-scope="full">Whole song</button>
+        <button type="button" class="solang-btn-icon" data-scope="from" id="solang-scope-from-btn">From here (0:00)</button>
+        <button type="button" class="solang-btn-icon" data-scope="range">Range</button>
+      </div>
+      <div id="solang-flag-range-row" style="display:none;align-items:center;gap:4px;font-size:10px;color:#cbd5e1;flex-wrap:wrap;">
+        <input type="text" id="solang-flag-start" class="solang-flag-note" style="width:54px;padding:3px 5px;" placeholder="0:00" />
+        <button type="button" class="solang-btn-icon" id="solang-flag-set-start" title="Use current video time as start">Now</button>
+        <span>→</span>
+        <input type="text" id="solang-flag-end" class="solang-flag-note" style="width:54px;padding:3px 5px;" placeholder="End" />
+        <button type="button" class="solang-btn-icon" id="solang-flag-set-end" title="Use current video time as end">Now</button>
+      </div>
+      <div id="solang-flag-offset-row" style="display:none;align-items:center;gap:4px;font-size:10px;color:#cbd5e1;flex-wrap:wrap;">
+        <span>Tail shift:</span>
+        <button type="button" class="solang-btn-icon" data-tail-shift="-2">-2s</button>
+        <button type="button" class="solang-btn-icon" data-tail-shift="-1">-1s</button>
+        <button type="button" class="solang-btn-icon solang-btn-active" data-tail-shift="0">Auto</button>
+        <button type="button" class="solang-btn-icon" data-tail-shift="1">+1s</button>
+        <button type="button" class="solang-btn-icon" data-tail-shift="2">+2s</button>
+      </div>
+      <input type="text" id="solang-flag-note" class="solang-flag-note" maxlength="300" placeholder="Optional note (e.g. 'skit until 2:45', 'ENHYPEN Bite Me cover')" />
       <div style="display:flex;justify-content:flex-end;gap:6px;">
         <button type="button" class="solang-btn-icon" id="solang-flag-cancel">Cancel</button>
         <button type="button" class="solang-btn-icon solang-btn-active" id="solang-flag-submit">Submit Flag</button>
@@ -1085,6 +1176,58 @@
   const flagCancelBtn = overlay.querySelector('#solang-flag-cancel');
   const flagSubmitBtn = overlay.querySelector('#solang-flag-submit');
   const flagChips = overlay.querySelectorAll('.solang-flag-chip');
+  const flagScopeBtns = overlay.querySelectorAll('[data-scope]');
+  const flagScopeFromBtn = overlay.querySelector('#solang-scope-from-btn');
+  const flagRangeRow = overlay.querySelector('#solang-flag-range-row');
+  const flagStartInput = overlay.querySelector('#solang-flag-start');
+  const flagEndInput = overlay.querySelector('#solang-flag-end');
+  const flagSetStartBtn = overlay.querySelector('#solang-flag-set-start');
+  const flagSetEndBtn = overlay.querySelector('#solang-flag-set-end');
+  const flagOffsetRow = overlay.querySelector('#solang-flag-offset-row');
+  const flagTailShiftBtns = overlay.querySelectorAll('[data-tail-shift]');
+
+  const formatFlagTime = (sec) => {
+    const total = Math.max(0, Math.floor(Number(sec) || 0));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
+  const parseFlagTime = (val) => {
+    const raw = String(val || '').trim();
+    if (!raw) return null;
+    if (/^\d+(?:\.\d+)?$/.test(raw)) return Math.max(0, Math.round(parseFloat(raw) * 10) / 10);
+    const match = raw.match(/^(\d+):(\d{1,2})(?:\.(\d+))?$/);
+    if (!match) return null;
+    const mins = parseInt(match[1], 10);
+    const secs = parseInt(match[2], 10);
+    const frac = match[3] ? parseFloat(`0.${match[3]}`) : 0;
+    return Math.max(0, Math.round((mins * 60 + secs + frac) * 10) / 10);
+  };
+
+  const updateFlagScopeUI = () => {
+    const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
+    const displayFrom = flagScopeStartSec !== null ? flagScopeStartSec : nowSec;
+    if (flagScopeFromBtn) flagScopeFromBtn.textContent = `From here (${formatFlagTime(displayFrom)})`;
+    flagScopeBtns.forEach((b) => b.classList.toggle('solang-btn-active', b.getAttribute('data-scope') === flagScopeType));
+    if (flagRangeRow) flagRangeRow.style.display = flagScopeType === 'range' ? 'flex' : 'none';
+    const showTailShift = flagScopeType !== 'full' && selectedFlagIssues.has('wrong_timing');
+    if (flagOffsetRow) flagOffsetRow.style.display = showTailShift ? 'flex' : 'none';
+    flagTailShiftBtns.forEach((b) => {
+      const val = parseFloat(b.getAttribute('data-tail-shift') || '0');
+      b.classList.toggle('solang-btn-active', val === flagOffsetDelta);
+    });
+  };
+
+  const resetFlagScope = () => {
+    flagScopeType = 'full';
+    flagScopeStartSec = null;
+    flagScopeEndSec = null;
+    flagOffsetDelta = 0;
+    if (flagStartInput) flagStartInput.value = '';
+    if (flagEndInput) flagEndInput.value = '';
+    updateFlagScopeUI();
+  };
 
   const closeFlagDrawer = () => {
     showFlagDrawer = false;
@@ -1111,6 +1254,61 @@
         if (selectedFlagIssues.has(key)) selectedFlagIssues.delete(key);
         else selectedFlagIssues.add(key);
         chip.classList.toggle('solang-btn-active', selectedFlagIssues.has(key));
+        updateFlagScopeUI();
+      });
+    });
+
+    flagScopeBtns.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nextScope = btn.getAttribute('data-scope') || 'full';
+        const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
+        flagScopeType = nextScope;
+        if (nextScope === 'from') {
+          flagScopeStartSec = nowSec;
+          flagScopeEndSec = null;
+        } else if (nextScope === 'range') {
+          if (flagScopeStartSec === null) {
+            flagScopeStartSec = nowSec;
+            if (flagStartInput) flagStartInput.value = formatFlagTime(nowSec);
+          }
+        } else {
+          flagScopeStartSec = null;
+          flagScopeEndSec = null;
+          flagOffsetDelta = 0;
+        }
+        updateFlagScopeUI();
+      });
+    });
+
+    if (flagSetStartBtn && flagStartInput) {
+      flagSetStartBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
+        flagScopeStartSec = nowSec;
+        flagStartInput.value = formatFlagTime(nowSec);
+      });
+    }
+    if (flagSetEndBtn && flagEndInput) {
+      flagSetEndBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
+        flagScopeEndSec = nowSec;
+        flagEndInput.value = formatFlagTime(nowSec);
+      });
+    }
+    [flagStartInput, flagEndInput].forEach((inp) => {
+      if (!inp) return;
+      ['keydown', 'keyup', 'keypress', 'click'].forEach((evt) => {
+        inp.addEventListener(evt, (e) => e.stopPropagation());
+      });
+    });
+
+    flagTailShiftBtns.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        flagOffsetDelta = parseFloat(btn.getAttribute('data-tail-shift') || '0') || 0;
+        updateFlagScopeUI();
       });
     });
 
@@ -1145,6 +1343,11 @@
         btnSettings.classList.remove('solang-btn-active');
       }
       showFlagDrawer = !showFlagDrawer;
+      if (showFlagDrawer) {
+        const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
+        if (flagScopeType === 'full') flagScopeStartSec = nowSec;
+        updateFlagScopeUI();
+      }
       flagDrawer.classList.toggle('solang-drawer-open', showFlagDrawer);
       overlay.classList.toggle('solang-drawer-open', showSettingsDrawer || showFlagDrawer);
       btnFlagWrong.classList.toggle('solang-btn-active', showFlagDrawer);
@@ -1162,21 +1365,49 @@
           if (trackInfo) trackInfo.textContent = 'Pick at least one issue or enter a note';
           return;
         }
+        let scopePayload = undefined;
+        if (flagScopeType === 'from') {
+          const s = flagScopeStartSec !== null ? flagScopeStartSec : Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
+          scopePayload = { type: 'from', startSec: s };
+        } else if (flagScopeType === 'range') {
+          const s = flagStartInput ? parseFlagTime(flagStartInput.value) : flagScopeStartSec;
+          const en = flagEndInput ? parseFlagTime(flagEndInput.value) : flagScopeEndSec;
+          if (s === null && en === null) {
+            if (trackInfo) trackInfo.textContent = 'Enter a start or end time for Range';
+            return;
+          }
+          if (s !== null && en !== null && en <= s) {
+            if (trackInfo) trackInfo.textContent = 'Range end must be after start';
+            return;
+          }
+          scopePayload = { type: 'range', ...(s !== null ? { startSec: s } : {}), ...(en !== null ? { endSec: en } : {}) };
+        }
+        const payload = { videoId: vid, issues, note };
+        if (scopePayload) payload.scope = scopePayload;
+        if (flagScopeType !== 'full' && flagOffsetDelta !== 0) payload.offsetDelta = flagOffsetDelta;
         flagSubmitBtn.disabled = true;
         btnFlagWrong.disabled = true;
         gmFetch(`${SERVER_URL}/api/companion/flag-wrong`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ videoId: vid, issues, note })
+          body: JSON.stringify(payload)
         }).then(async (res) => {
           if (res && res.ok) {
+            let resp = null;
+            try { resp = await res.json(); } catch (_) {}
             selectedFlagIssues.clear();
             flagChips.forEach((c) => c.classList.remove('solang-btn-active'));
             if (flagNoteInput) flagNoteInput.value = '';
+            resetFlagScope();
             closeFlagDrawer();
             btnFlagWrong.textContent = '✓';
             btnFlagWrong.classList.add('solang-btn-active');
-            if (trackInfo) trackInfo.textContent = 'Flagged for review';
+            if (trackInfo) {
+              trackInfo.textContent =
+                resp && resp.protectedCount > 0
+                  ? `Flagged (${resp.protectedCount} lines protected)`
+                  : 'Flagged for review';
+            }
             setTimeout(() => {
               btnFlagWrong.textContent = '🚩';
               btnFlagWrong.classList.remove('solang-btn-active');
@@ -1332,6 +1563,19 @@
       btnToggleEnglish.classList.toggle('solang-btn-active', settings.showEnglish);
     }
 
+    const prevLineEl = overlay.querySelector('#solang-prev-line');
+    if (prevLineEl) {
+      prevLineEl.style.display = settings.showPrevLine ? 'block' : 'none';
+      if (songData && activeLineIndex >= 0 && activeLineIndex < songData.lyrics.length) {
+        const prevLine = songData.lyrics[activeLineIndex - 1];
+        prevLineEl.textContent = prevLine
+          ? (settings.showHangul === false
+              ? (prevLine.english || prevLine.romanization || prevLine.hangul || prevLine.text || '')
+              : (prevLine.hangul || prevLine.text || ''))
+          : '';
+      }
+    }
+
     const nextLineEl = overlay.querySelector('#solang-next-line');
     if (nextLineEl) {
       nextLineEl.style.display = settings.showNextLine !== false ? 'block' : 'none';
@@ -1355,9 +1599,32 @@
     }
 
     // Apply Solang-managed appearance CSS variables
-    const bgAlpha = Math.max(0, Math.min(100, Number(settings.bgOpacity ?? 72))) / 100;
-    const bgBlur = Math.max(0, Math.min(20, Number(settings.bgBlur ?? 0)));
-    const borderAlpha = Math.max(0, Math.min(100, Number(settings.borderOpacity ?? 18))) / 100;
+    const parseHexRgb = (hex, fallback = '8, 12, 24') => {
+      const m = /^#([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+      if (!m) return fallback;
+      const n = parseInt(m[1], 16);
+      return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
+    };
+    const bgRgb = parseHexRgb(settings.bgColor || '#080c18', '8, 12, 24');
+    const bgRgb2 = parseHexRgb(settings.bgColor2 || '#1e1b4b', '30, 27, 75');
+    const borderRgb = parseHexRgb(settings.borderColor || '#ffffff', '255, 255, 255');
+    const clampNum = (v, min, max, fb) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
+    };
+    const bgAlpha = clampNum(settings.bgOpacity ?? 72, 0, 100, 72) / 100;
+    const bgBlur = clampNum(settings.bgBlur ?? 0, 0, 20, 0);
+    const borderWidth = Math.round(clampNum(settings.borderWidth ?? 1, 0, 4, 1));
+    const borderAlpha = clampNum(settings.borderOpacity ?? 18, 0, 100, 18) / 100;
+    const boxShadowAlpha = clampNum(settings.boxShadowOpacity ?? 75, 0, 100, 75) / 100;
+    const bgStyle = settings.bgStyle === 'gradient' || settings.bgStyle === 'fade' ? settings.bgStyle : 'solid';
+    const bgAngle = settings.bgGradientAngle === '135deg' || settings.bgGradientAngle === '90deg' ? settings.bgGradientAngle : '180deg';
+    const bgPaint =
+      bgStyle === 'gradient'
+        ? `linear-gradient(${bgAngle}, rgba(${bgRgb}, ${bgAlpha}), rgba(${bgRgb2}, ${bgAlpha}))`
+        : bgStyle === 'fade'
+          ? `linear-gradient(90deg, rgba(${bgRgb}, 0) 0%, rgba(${bgRgb}, ${bgAlpha}) 18%, rgba(${bgRgb}, ${bgAlpha}) 82%, rgba(${bgRgb}, 0) 100%)`
+          : `rgba(${bgRgb}, ${bgAlpha})`;
     const radiusPx = Math.max(0, Math.min(28, Number(settings.borderRadius ?? 16)));
     const padX = Math.max(8, Math.min(48, Number(settings.paddingX ?? 20)));
     const padY = Math.max(4, Math.min(24, Number(settings.paddingY ?? 8)));
@@ -1370,8 +1637,13 @@
     const fullscreenMarginV = Math.max(0, Math.min(180, Number(settings.fullscreenMargin ?? 56)));
     const textScale = Math.max(75, Math.min(150, Number(settings.textScale ?? 100))) / 100;
     const fullscreenScale = Math.max(75, Math.min(150, Number(settings.fullscreenScale ?? 100))) / 100;
+    const romanScale = Math.max(70, Math.min(130, Number(settings.romanScale ?? 100))) / 100;
     const englishScale = Math.max(70, Math.min(130, Number(settings.englishScale ?? 100))) / 100;
+    const englishOpacity = Math.max(40, Math.min(100, Number(settings.englishOpacity ?? 92))) / 100;
+    const outlineWidth = Math.max(0.5, Math.min(4, Number(settings.outlineWidth ?? 1.5)));
+    const shadowAlpha = Math.max(0, Math.min(100, Number(settings.shadowStrength ?? 90))) / 100;
     const lineGap = Math.max(0, Math.min(16, Number(settings.lineGap ?? 3)));
+    const prevOpacity = Math.max(15, Math.min(90, Number(settings.prevLineOpacity ?? 45))) / 100;
     const nextOpacity = Math.max(20, Math.min(100, Number(settings.nextLineOpacity ?? 55))) / 100;
     const fontFamilyMap = {
       system: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", "Malgun Gothic", sans-serif',
@@ -1389,14 +1661,19 @@
     const accent = settings.accentColor || '#38bdf8';
     const edgeMap = {
       none: 'none',
-      shadow: '0 2px 10px rgba(0, 0, 0, 0.92), 0 0 14px rgba(0, 0, 0, 0.65)',
-      outline: '-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 2px 6px rgba(0, 0, 0, 0.95)',
-      glow: `0 2px 8px rgba(0, 0, 0, 0.9), 0 0 14px ${accent}`
+      shadow: `0 2px 10px rgba(0, 0, 0, ${(shadowAlpha * 0.96).toFixed(2)}), 0 0 14px rgba(0, 0, 0, ${(shadowAlpha * 0.7).toFixed(2)})`,
+      outline: `0 2px 6px rgba(0, 0, 0, ${(shadowAlpha * 0.9).toFixed(2)})`,
+      glow: `0 2px 8px rgba(0, 0, 0, ${(shadowAlpha * 0.9).toFixed(2)}), 0 0 14px ${accent}`
     };
 
+    overlay.style.setProperty('--solang-bg-rgb', bgRgb);
+    overlay.style.setProperty('--solang-bg-paint', bgPaint);
     overlay.style.setProperty('--solang-bg-alpha', String(bgAlpha));
     overlay.style.setProperty('--solang-blur', `${bgBlur}px`);
+    overlay.style.setProperty('--solang-border-rgb', borderRgb);
+    overlay.style.setProperty('--solang-border-width', `${borderWidth}px`);
     overlay.style.setProperty('--solang-border-alpha', String(borderAlpha));
+    overlay.style.setProperty('--solang-box-shadow-alpha', String(boxShadowAlpha));
     overlay.style.setProperty('--solang-radius', `${radiusPx}px`);
     overlay.style.setProperty('--solang-pad-x', `${padX}px`);
     overlay.style.setProperty('--solang-pad-y', `${padY}px`);
@@ -1410,19 +1687,23 @@
     overlay.style.setProperty('--solang-fullscreen-margin-v', `${fullscreenMarginV}px`);
     overlay.style.setProperty('--solang-windowed-scale', String(textScale));
     overlay.style.setProperty('--solang-fullscreen-scale', String(fullscreenScale));
+    overlay.style.setProperty('--solang-roman-scale', String(romanScale));
     overlay.style.setProperty('--solang-english-scale', String(englishScale));
+    overlay.style.setProperty('--solang-english-opacity', String(englishOpacity));
     overlay.style.setProperty('--solang-font-family', fontFamilyMap[settings.fontFamily] || fontFamilyMap.system);
     overlay.style.setProperty('--solang-weight', weightMap[settings.fontWeight] || '800');
     overlay.style.setProperty('--solang-line-gap', `${lineGap}px`);
     overlay.style.setProperty('--solang-text-align', settings.textAlign || 'center');
     overlay.style.setProperty('--solang-max-width', maxWidthMap[settings.maxWidth] || maxWidthMap.normal);
     overlay.style.setProperty('--solang-english-style', settings.englishItalic === false ? 'normal' : 'italic');
+    overlay.style.setProperty('--solang-prev-opacity', String(prevOpacity));
     overlay.style.setProperty('--solang-next-opacity', String(nextOpacity));
     overlay.style.setProperty('--solang-hangul-color', settings.hangulColor || '#ffffff');
     overlay.style.setProperty('--solang-roman-color', settings.romanColor || '#38bdf8');
     overlay.style.setProperty('--solang-english-color', settings.englishColor || '#cbd5e1');
     overlay.style.setProperty('--solang-accent-color', accent);
     overlay.style.setProperty('--solang-edge-shadow', edgeMap[settings.edgeStyle] || edgeMap.shadow);
+    overlay.style.setProperty('--solang-text-stroke', settings.edgeStyle === 'outline' ? `${outlineWidth}px rgba(0, 0, 0, 0.92)` : '0px transparent');
 
     overlay.classList.toggle('solang-bg-none', settings.bgMode === 'none');
     overlay.classList.toggle('solang-has-blur', bgBlur > 0);
@@ -1564,11 +1845,13 @@
       }
       if (topDot) topDot.className = 'solang-top-status-dot no-lyrics';
       if (trackInfo) trackInfo.textContent = 'Auto-resolving...';
+      const prevLineEl = overlay.querySelector('#solang-prev-line');
       const hangul = overlay.querySelector('#solang-hangul');
       const roman = overlay.querySelector('#solang-roman');
       const english = overlay.querySelector('#solang-english');
       const nextLineEl = overlay.querySelector('#solang-next-line');
       const progress = overlay.querySelector('#solang-progress-fill');
+      if (prevLineEl) prevLineEl.textContent = '';
       if (hangul) hangul.textContent = 'No synced lyrics found for this song';
       if (roman) roman.textContent = 'Check Solang Studio to import or generate timing';
       if (english) english.textContent = '';
@@ -1659,6 +1942,7 @@
     const netOffset = (songData.globalOffset || 0) + Number(settings.globalDefaultOffset || 0) + getActiveOffset(currentVideoId);
     const effTime = Math.max(0, videoTime - netOffset);
 
+    const prevLineEl = overlay.querySelector('#solang-prev-line');
     const hangulEl = overlay.querySelector('#solang-hangul');
     const romanEl = overlay.querySelector('#solang-roman');
     const englishEl = overlay.querySelector('#solang-english');
@@ -1705,6 +1989,7 @@
       const countdown = waitState.mode === 'intro'
         ? `Starting in ${waitState.remainingSec}s`
         : `Next line in ${waitState.remainingSec}s`;
+      if (prevLineEl) prevLineEl.textContent = '';
       if (hangulEl) hangulEl.textContent = waitLabel;
       if (romanEl) romanEl.textContent = '';
       if (englishEl) englishEl.textContent = countdown;
@@ -1718,8 +2003,16 @@
 
     if (foundIndex !== -1 && foundIndex !== activeLineIndex) {
       activeLineIndex = foundIndex;
+      const prevLine = songData.lyrics[activeLineIndex - 1];
       const curLine = songData.lyrics[activeLineIndex];
       const nextLine = songData.lyrics[activeLineIndex + 1];
+      if (prevLineEl) {
+        prevLineEl.textContent = prevLine
+          ? (settings.showHangul === false
+              ? (prevLine.english || prevLine.romanization || prevLine.hangul || prevLine.text || '')
+              : (prevLine.hangul || prevLine.text || ''))
+          : '';
+      }
       if (hangulEl) hangulEl.textContent = curLine.hangul || curLine.text || '';
       if (romanEl) romanEl.textContent = curLine.romanization || '';
       if (englishEl) englishEl.textContent = curLine.english || '';
