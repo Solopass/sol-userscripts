@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.6
+// @version      1.9.7
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.6' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.7' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -175,6 +175,9 @@
     showOffsetBadge: true,
     textAlign: 'center', // left, center, right
     maxWidth: 'normal', // compact, normal, wide
+    boxSizing: 'auto', // auto, fixed
+    autoFitText: false,
+    autoFitMinScale: 65, // 50..90 %
     verticalMargin: 36, // 0..180 px
     fullscreenScale: 100, // 75..150 %
     fullscreenMargin: 56, // 0..180 px
@@ -207,6 +210,7 @@
     romanColor: '#38bdf8',
     englishColor: '#cbd5e1',
     accentColor: '#38bdf8',
+    lineStyles: {},
     manualOffset: 0.0,
     videoOffsets: {},
     customPosition: null
@@ -253,6 +257,9 @@
     'showOffsetBadge',
     'textAlign',
     'maxWidth',
+    'boxSizing',
+    'autoFitText',
+    'autoFitMinScale',
     'verticalMargin',
     'fullscreenScale',
     'fullscreenMargin',
@@ -284,8 +291,32 @@
     'hangulColor',
     'romanColor',
     'englishColor',
-    'accentColor'
+    'accentColor',
+    'lineStyles'
   ];
+
+  function valuesEqual(a, b) {
+    if (a === b) return true;
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+      try {
+        return JSON.stringify(a) === JSON.stringify(b);
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  function cloneIfObject(v) {
+    if (v && typeof v === 'object') {
+      try {
+        return JSON.parse(JSON.stringify(v));
+      } catch (_) {
+        return v;
+      }
+    }
+    return v;
+  }
 
   function applyServerSettings(incoming) {
     if (!incoming || typeof incoming !== 'object') return;
@@ -293,19 +324,19 @@
     let changed = false;
     for (const key of SERVER_MANAGED_KEYS) {
       if (incoming[key] === undefined) continue;
-      const serverChanged = isInitial || lastServerSettings[key] !== incoming[key];
+      const serverChanged = isInitial || !valuesEqual(lastServerSettings[key], incoming[key]);
       if (!serverChanged) continue;
       if (key === 'dockPosition' && incoming[key] !== settings.dockPosition) {
         settings.customPosition = null;
       }
-      if (settings[key] !== incoming[key]) {
-        settings[key] = incoming[key];
+      if (!valuesEqual(settings[key], incoming[key])) {
+        settings[key] = cloneIfObject(incoming[key]);
         changed = true;
       }
     }
     lastServerSettings = {};
     for (const key of SERVER_MANAGED_KEYS) {
-      if (incoming[key] !== undefined) lastServerSettings[key] = incoming[key];
+      if (incoming[key] !== undefined) lastServerSettings[key] = cloneIfObject(incoming[key]);
     }
     if (changed) {
       setStored('settings', settings);
@@ -444,15 +475,18 @@
       --solang-prev-opacity: 0.45;
       --solang-next-opacity: 0.55;
       --solang-max-width: min(88%, 920px);
+      --solang-box-width: auto;
       --solang-english-style: italic;
       --solang-edge-shadow: 0 2px 10px rgba(0, 0, 0, 0.9), 0 0 15px rgba(255, 255, 255, 0.25);
       --solang-text-stroke: 0px transparent;
 
+      box-sizing: border-box;
       position: absolute;
       bottom: var(--solang-margin-v);
       left: 50%;
       transform: translateX(-50%);
       z-index: 2000;
+      width: var(--solang-box-width);
       min-width: 280px;
       max-width: var(--solang-max-width);
       padding: var(--solang-pad-y) var(--solang-pad-x) calc(var(--solang-pad-y) + 2px);
@@ -1054,6 +1088,27 @@
     applySettings();
   });
 
+  let resizeObserver = null;
+  let observedContainer = null;
+  let fitResizeTimer = null;
+
+  function ensureResizeObserver(container) {
+    if (typeof ResizeObserver === 'undefined' || !container) return;
+    if (observedContainer === container && resizeObserver) return;
+    if (resizeObserver) {
+      try { resizeObserver.disconnect(); } catch (_) {}
+    }
+    observedContainer = container;
+    resizeObserver = new ResizeObserver(() => {
+      if (fitResizeTimer) clearTimeout(fitResizeTimer);
+      fitResizeTimer = setTimeout(() => {
+        fitResizeTimer = null;
+        if (settings.autoFitText) fitOverlayLines();
+      }, 60);
+    });
+    try { resizeObserver.observe(container); } catch (_) {}
+  }
+
   function mountInPlayerHUD() {
     const container = getPlayerContainer();
     if (container) {
@@ -1063,6 +1118,7 @@
       if (topBtn.parentElement !== container) {
         container.appendChild(topBtn);
       }
+      ensureResizeObserver(container);
     }
   }
 
@@ -1518,6 +1574,161 @@
     persistOffsetToServer(vid, songData?.globalOffset || 0);
   });
 
+  const OVERLAY_FONT_FAMILY_MAP = {
+    system: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", "Malgun Gothic", sans-serif',
+    noto: '"Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif',
+    pretendard: '"Pretendard", "Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif',
+    rounded: '"NanumSquareRound", "Jua", "Pretendard", "Noto Sans KR", "Malgun Gothic", ui-rounded, sans-serif',
+    mono: '"D2Coding", "NanumGothicCoding", "JetBrains Mono", "Cascadia Mono", Consolas, monospace'
+  };
+  const OVERLAY_WEIGHT_MAP = { medium: '500', bold: '700', extrabold: '800' };
+
+  function getLineStyleOverride(lineId) {
+    const map = settings.lineStyles;
+    if (!map || typeof map !== 'object') return null;
+    const entry = map[lineId];
+    return entry && typeof entry === 'object' ? entry : null;
+  }
+
+  function resolveContextLineText(line, lineId) {
+    if (!line) return '';
+    const override = getLineStyleOverride(lineId);
+    const source = override && override.source ? override.source : 'auto';
+    if (source === 'hangul') return line.hangul || line.text || '';
+    if (source === 'roman') return line.romanization || line.hangul || line.text || '';
+    if (source === 'english') return line.english || line.romanization || line.hangul || line.text || '';
+    return settings.showHangul === false
+      ? (line.english || line.romanization || line.hangul || line.text || '')
+      : (line.hangul || line.text || '');
+  }
+
+  function clearFittedFontSizes() {
+    const ids = ['#solang-prev-line', '#solang-hangul', '#solang-roman', '#solang-english', '#solang-next-line'];
+    for (const sel of ids) {
+      const el = overlay.querySelector(sel);
+      if (!el) continue;
+      delete el.dataset.solangFitActive;
+      el.style.whiteSpace = '';
+      if (el.dataset.solangBaseFontSize) {
+        el.style.fontSize = el.dataset.solangBaseFontSize;
+      }
+    }
+  }
+
+  function applyLineStyleOverrides() {
+    const lineSpecs = [
+      { id: 'prev', sel: '#solang-prev-line' },
+      { id: 'hangul', sel: '#solang-hangul' },
+      { id: 'roman', sel: '#solang-roman' },
+      { id: 'english', sel: '#solang-english' },
+      { id: 'next', sel: '#solang-next-line' }
+    ];
+    for (const spec of lineSpecs) {
+      const el = overlay.querySelector(spec.sel);
+      if (!el) continue;
+      const ov = getLineStyleOverride(spec.id);
+      if (ov && typeof ov.scale === 'number' && Number.isFinite(ov.scale)) {
+        const clamped = Math.max(50, Math.min(150, ov.scale)) / 100;
+        const sizeExpr =
+          spec.id === 'prev' || spec.id === 'next'
+            ? `calc(12px * var(--solang-scale) * ${clamped})`
+            : spec.id === 'roman'
+              ? `calc(var(--solang-base-roman, 14px) * ${clamped})`
+              : spec.id === 'english'
+                ? `calc(var(--solang-base-english, 12px) * ${clamped})`
+                : `calc(var(--solang-base-hangul, 22px) * ${clamped})`;
+        // Reset inline fontSize briefly to measure base CSS size cleanly when needed
+        el.style.fontSize = '';
+        const computedPx = parseFloat(window.getComputedStyle(el).fontSize);
+        const scaledPx = Number.isFinite(computedPx) && computedPx > 0 ? `${(computedPx * clamped).toFixed(2)}px` : sizeExpr;
+        el.style.fontSize = scaledPx;
+        el.dataset.solangBaseFontSize = scaledPx;
+      } else {
+        el.style.fontSize = '';
+        delete el.dataset.solangBaseFontSize;
+      }
+      el.style.opacity = ov && typeof ov.opacity === 'number' && Number.isFinite(ov.opacity)
+        ? String(Math.max(10, Math.min(100, ov.opacity)) / 100)
+        : '';
+      el.style.color = ov && typeof ov.color === 'string' && /^#[0-9a-f]{6}$/i.test(ov.color)
+        ? ov.color
+        : '';
+      el.style.fontWeight = ov && ov.fontWeight && OVERLAY_WEIGHT_MAP[ov.fontWeight]
+        ? OVERLAY_WEIGHT_MAP[ov.fontWeight]
+        : '';
+      el.style.fontStyle = ov && typeof ov.italic === 'boolean'
+        ? (ov.italic ? 'italic' : 'normal')
+        : '';
+      el.style.textTransform = ov && (ov.transform === 'none' || ov.transform === 'uppercase' || ov.transform === 'lowercase')
+        ? ov.transform
+        : '';
+      el.style.textAlign = ov && (ov.textAlign === 'left' || ov.textAlign === 'center' || ov.textAlign === 'right')
+        ? ov.textAlign
+        : '';
+      el.style.letterSpacing = ov && typeof ov.letterSpacing === 'number' && Number.isFinite(ov.letterSpacing)
+        ? `${Math.max(-0.05, Math.min(0.15, ov.letterSpacing))}em`
+        : '';
+      el.style.fontFamily = ov && ov.fontFamily && OVERLAY_FONT_FAMILY_MAP[ov.fontFamily]
+        ? OVERLAY_FONT_FAMILY_MAP[ov.fontFamily]
+        : '';
+    }
+  }
+
+  function fitOverlayLines() {
+    const ids = ['#solang-prev-line', '#solang-hangul', '#solang-roman', '#solang-english', '#solang-next-line'];
+    if (!settings.autoFitText) {
+      clearFittedFontSizes();
+      return;
+    }
+    if (!overlay.isConnected || overlay.classList.contains('solang-hidden')) return;
+    const stage = overlay.querySelector('.solang-lyrics-stage');
+    if (!stage || stage.clientWidth <= 0) return;
+
+    const minScale = Math.max(50, Math.min(90, Number(settings.autoFitMinScale ?? 65))) / 100;
+    const isSingleLine = settings.maxLines === 'single';
+
+    for (const sel of ids) {
+      const el = overlay.querySelector(sel);
+      if (!el || el.style.display === 'none' || !el.textContent) {
+        if (el) el.style.whiteSpace = '';
+        continue;
+      }
+      // Restore base size (with any per-line scale override) before measuring
+      const baseOverride = el.dataset.solangBaseFontSize || '';
+      el.style.fontSize = baseOverride;
+      el.style.whiteSpace = 'nowrap';
+
+      const basePx = parseFloat(window.getComputedStyle(el).fontSize);
+      if (!Number.isFinite(basePx) || basePx <= 0 || el.clientWidth <= 0) {
+        el.style.whiteSpace = '';
+        continue;
+      }
+      if (el.scrollWidth <= el.clientWidth + 0.5) {
+        continue;
+      }
+
+      // Binary search (5 iterations) between minScale and 1.0
+      let lo = minScale;
+      let hi = 1.0;
+      let best = minScale;
+      for (let i = 0; i < 5; i++) {
+        const mid = (lo + hi) / 2;
+        el.style.fontSize = `${(basePx * mid).toFixed(2)}px`;
+        if (el.scrollWidth <= el.clientWidth + 0.5) {
+          best = mid;
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      el.style.fontSize = `${(basePx * best).toFixed(2)}px`;
+      if (el.scrollWidth > el.clientWidth + 0.5 && !isSingleLine) {
+        // Still overflowing at floor: fall back to wrapping cleanly when maxLines is auto
+        el.style.whiteSpace = '';
+      }
+    }
+  }
+
   function applySettings() {
     if (!settings.visible || !hasLyricsForVideo) {
       overlay.classList.add('solang-hidden');
@@ -1568,11 +1779,7 @@
       prevLineEl.style.display = settings.showPrevLine ? 'block' : 'none';
       if (songData && activeLineIndex >= 0 && activeLineIndex < songData.lyrics.length) {
         const prevLine = songData.lyrics[activeLineIndex - 1];
-        prevLineEl.textContent = prevLine
-          ? (settings.showHangul === false
-              ? (prevLine.english || prevLine.romanization || prevLine.hangul || prevLine.text || '')
-              : (prevLine.hangul || prevLine.text || ''))
-          : '';
+        prevLineEl.textContent = resolveContextLineText(prevLine, 'prev');
       }
     }
 
@@ -1581,11 +1788,7 @@
       nextLineEl.style.display = settings.showNextLine !== false ? 'block' : 'none';
       if (songData && activeLineIndex >= 0 && activeLineIndex < songData.lyrics.length) {
         const nextLine = songData.lyrics[activeLineIndex + 1];
-        nextLineEl.textContent = nextLine
-          ? (settings.showHangul === false
-              ? (nextLine.english || nextLine.romanization || nextLine.hangul || nextLine.text || '')
-              : (nextLine.hangul || nextLine.text || ''))
-          : '';
+        nextLineEl.textContent = resolveContextLineText(nextLine, 'next');
       }
     }
 
@@ -1695,6 +1898,10 @@
     overlay.style.setProperty('--solang-line-gap', `${lineGap}px`);
     overlay.style.setProperty('--solang-text-align', settings.textAlign || 'center');
     overlay.style.setProperty('--solang-max-width', maxWidthMap[settings.maxWidth] || maxWidthMap.normal);
+    overlay.style.setProperty(
+      '--solang-box-width',
+      settings.boxSizing === 'fixed' ? 'var(--solang-max-width)' : 'auto'
+    );
     overlay.style.setProperty('--solang-english-style', settings.englishItalic === false ? 'normal' : 'italic');
     overlay.style.setProperty('--solang-prev-opacity', String(prevOpacity));
     overlay.style.setProperty('--solang-next-opacity', String(nextOpacity));
@@ -1759,6 +1966,9 @@
       overlay.style.bottom = '';
       overlay.style.transform = 'translateX(-50%)';
     }
+
+    applyLineStyleOverrides();
+    fitOverlayLines();
   }
 
   // 4. Fetch Lyrics from Solang Server via privileged gmFetch
@@ -1984,6 +2194,7 @@
 
     if (waitState) {
       const waitKey = waitState.mode === 'intro' ? -2 : -3;
+      const enteredWait = activeLineIndex !== waitKey;
       activeLineIndex = waitKey;
       const waitLabel = waitState.mode === 'intro' ? '♪ Lyrics ready' : '♪ Instrumental';
       const countdown = waitState.mode === 'intro'
@@ -1994,6 +2205,7 @@
       if (romanEl) romanEl.textContent = '';
       if (englishEl) englishEl.textContent = countdown;
       if (nextLineEl) nextLineEl.textContent = '';
+      if (enteredWait) clearFittedFontSizes();
       // Keep the ready indicator visible during the intro even when hideWhenIdle is enabled
       const shouldHideIdle = waitState.mode === 'break' && Boolean(settings.hideWhenIdle);
       overlay.classList.toggle('solang-idle', shouldHideIdle);
@@ -2006,23 +2218,12 @@
       const prevLine = songData.lyrics[activeLineIndex - 1];
       const curLine = songData.lyrics[activeLineIndex];
       const nextLine = songData.lyrics[activeLineIndex + 1];
-      if (prevLineEl) {
-        prevLineEl.textContent = prevLine
-          ? (settings.showHangul === false
-              ? (prevLine.english || prevLine.romanization || prevLine.hangul || prevLine.text || '')
-              : (prevLine.hangul || prevLine.text || ''))
-          : '';
-      }
+      if (prevLineEl) prevLineEl.textContent = resolveContextLineText(prevLine, 'prev');
       if (hangulEl) hangulEl.textContent = curLine.hangul || curLine.text || '';
       if (romanEl) romanEl.textContent = curLine.romanization || '';
       if (englishEl) englishEl.textContent = curLine.english || '';
-      if (nextLineEl) {
-        nextLineEl.textContent = nextLine
-          ? (settings.showHangul === false
-              ? (nextLine.english || nextLine.romanization || nextLine.hangul || nextLine.text || '')
-              : (nextLine.hangul || nextLine.text || ''))
-          : '';
-      }
+      if (nextLineEl) nextLineEl.textContent = resolveContextLineText(nextLine, 'next');
+      fitOverlayLines();
       if (settings.lineTransition === 'fade' || settings.lineTransition === 'slide') {
         const stageEl = overlay.querySelector('.solang-lyrics-stage');
         if (stageEl) {
