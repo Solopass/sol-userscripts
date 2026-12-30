@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         K-Pop Fit Rater
 // @namespace    kpop-fit-rater
-// @version      4.5.0
+// @version      4.5.1
 // @description  Captures K-pop stage outfits from YouTube: detects the song, group and show, grabs photos, sorts them to members and sends them to the Fit Rater app.
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
 // @downloadURL  https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/kpop-fit-rater.user.js
@@ -21,7 +21,7 @@
   // =========================================================================
   // 1. Config & Seed Data (Pure)
   // =========================================================================
-  const SCRIPT_VERSION = '4.5.0'; // Shown in the panel; keep in step with @version
+  const SCRIPT_VERSION = '4.5.1'; // Shown in the panel; keep in step with @version
   const IN_APP = false; // The Fit Rater app is built from this file, with this set to true
   const SCHEMA_VERSION = 1;
   const DB_NAME = 'kpop-fit-rater';
@@ -3017,10 +3017,17 @@
   }
 
   const RANGE_STORE_PREFIX = 'kfr-range:';
+  function rangeStore() {
+    if (typeof localStorage !== 'undefined') return localStorage;
+    if (typeof sessionStorage !== 'undefined') return sessionStorage;
+    return null;
+  }
+
   function loadCaptureRange(videoId) {
-    if (!videoId || typeof sessionStorage === 'undefined') return { inSec: null, outSec: null };
+    const store = rangeStore();
+    if (!videoId || !store) return { inSec: null, outSec: null };
     try {
-      const raw = sessionStorage.getItem(`${RANGE_STORE_PREFIX}${videoId}`);
+      const raw = store.getItem(`${RANGE_STORE_PREFIX}${videoId}`);
       if (!raw) return { inSec: null, outSec: null };
       const parsed = JSON.parse(raw);
       return {
@@ -3033,20 +3040,29 @@
   }
 
   function saveCaptureRange(videoId, range) {
-    if (!videoId || typeof sessionStorage === 'undefined') return;
+    const store = rangeStore();
+    if (!videoId || !store) return;
     try {
       if (!range || (range.inSec === null && range.outSec === null)) {
-        sessionStorage.removeItem(`${RANGE_STORE_PREFIX}${videoId}`);
+        store.removeItem(`${RANGE_STORE_PREFIX}${videoId}`);
       } else {
-        sessionStorage.setItem(`${RANGE_STORE_PREFIX}${videoId}`, JSON.stringify(range));
+        store.setItem(`${RANGE_STORE_PREFIX}${videoId}`, JSON.stringify(range));
       }
     } catch (_) {}
   }
+
+  const rangeLabel = ({ inSec, outSec }) => (inSec === null && outSec === null ? ''
+    : `${inSec === null ? 'start' : formatTime(inSec)} to ${outSec === null ? 'end' : formatTime(outSec)}`);
 
   function setRangeMark(which) {
     const pageId = currentPageVideoId();
     const video = getVideoElement();
     if (!pageId || !video || !Number.isFinite(video.currentTime)) return;
+    if (isAdShowing()) {
+      logStatus('Wait for the ad to end, then set the mark.', 'warn');
+      videoToast('Wait for the ad to end');
+      return;
+    }
     const cur = loadCaptureRange(pageId);
     const t = Math.max(0, Math.round(video.currentTime * 10) / 10);
     if (which === 'in') {
@@ -3058,6 +3074,7 @@
     }
     saveCaptureRange(pageId, cur);
     logStatus(`Capture range ${which.toUpperCase()} set to ${formatTime(t)}.`, 'ok');
+    videoToast(`Whole stage: ${rangeLabel(cur)}`);
     renderActiveTab();
   }
 
@@ -3075,11 +3092,11 @@
     row.style.marginTop = '6px';
     const inBtn = el('button', 'btn sm', range.inSec !== null ? `In ${formatTime(range.inSec)}` : 'Set In');
     inBtn.type = 'button';
-    inBtn.title = 'Mark the start timestamp for Whole stage capture (saved across refresh)';
+    inBtn.title = 'Mark the start timestamp for Whole stage capture (Alt+Shift+I)';
     inBtn.addEventListener('click', () => setRangeMark('in'));
     const outBtn = el('button', 'btn sm', range.outSec !== null ? `Out ${formatTime(range.outSec)}` : 'Set Out');
     outBtn.type = 'button';
-    outBtn.title = 'Mark the end timestamp for Whole stage capture (saved across refresh)';
+    outBtn.title = 'Mark the end timestamp for Whole stage capture (Alt+Shift+O)';
     outBtn.addEventListener('click', () => setRangeMark('out'));
     row.append(inBtn, outBtn);
     if (range.inSec !== null || range.outSec !== null) {
@@ -3200,8 +3217,9 @@
       if (!video || !Number.isFinite(video.duration)) throw new Error('this needs a finished video that has loaded, not a live one.');
       start = video.currentTime;
       const range = loadCaptureRange(pageId);
-      const fromSec = range.inSec !== null ? clamp(range.inSec, 0, video.duration) : (settings.stageFrom === 'here' ? start : 0);
-      const endSec = range.outSec !== null && range.outSec > fromSec ? Math.min(video.duration, range.outSec + 1) : video.duration; // stageMoments leaves out the last second
+      const fromSec = range.inSec !== null ? clamp(range.inSec, 0, video.duration) : (settings.stageFrom === 'here' && (range.outSec === null || start < range.outSec) ? start : 0);
+      const endSec = range.outSec !== null ? Math.min(video.duration, range.outSec + 1) : video.duration; // stageMoments leaves out the last second
+      run.range = rangeLabel(range); // Marks stay with the video, so the message says when they limit it
       const { step, times } = stageMoments(fromSec, endSec, settings.stageEvery);
       const moments = momentsLeft(times, step, session.staging.map((x) => x.time));
       nothingLeft = moments.length === 0;
@@ -3287,9 +3305,10 @@
     }
     const pictures = `${count} picture${count === 1 ? '' : 's'}`;
     const left = run.blurry ? `, ${run.blurry} blurry left out` : '';
-    let text = `Stage captured: ${pictures}${left}`;
+    const part = run.range ? ` (${run.range})` : '';
+    let text = `Stage captured${part}: ${pictures}${left}`;
     if (problem) text = `Stage capture stopped: ${problem} ${pictures} kept.`;
-    else if (nothingLeft) text = 'Every moment of this stage is already captured';
+    else if (nothingLeft) text = `Every moment of this stage${part} is already captured`;
     else if (!run.finished) text = `Stopped: ${pictures} kept${left}. Press again to go on`;
     logStatus(text, problem ? 'err' : 'ok');
     videoToast(text, 5000);
@@ -6892,6 +6911,15 @@
       event.preventDefault();
       event.stopPropagation();
       toggleDrawer();
+      return;
+    }
+
+    if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && (event.code === 'KeyI' || event.code === 'KeyO') &&
+      !Object.values(settings.hotkeys).some((hk) => matchesHotkey(event, hk))) {
+      if (!currentPageVideoId()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setRangeMark(event.code === 'KeyI' ? 'in' : 'out');
       return;
     }
 
