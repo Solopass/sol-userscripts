@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.4
+// @version      1.9.5
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.4' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.5' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -339,6 +339,7 @@
   let pendingRefetchForVideo = '';
   let lastLyricsVersion = null;
   let attemptedLyricsVersion = null;
+  let noLyricsForVideo = '';
   let smoothRafId = 0;
   let boundVideo = null;
 
@@ -1516,6 +1517,7 @@
         if (data && data.success && data.lyrics?.length) {
           songData = data;
           hasLyricsForVideo = true;
+          noLyricsForVideo = '';
           currentVideoId = videoId;
           if (typeof data.lyricsVersion === 'number') {
             lastLyricsVersion = data.lyricsVersion;
@@ -1551,6 +1553,7 @@
       // No lyrics found — close the overlay without touching saved visibility preference
       songData = null;
       hasLyricsForVideo = false;
+      noLyricsForVideo = videoId;
       activeLineIndex = -1;
       applySettings();
       if (statusPill) {
@@ -1595,7 +1598,9 @@
       }
       if (currentVideoId === videoId && pendingRefetchForVideo === videoId) {
         pendingRefetchForVideo = '';
-        fetchLyrics(videoId, { silent: hasLyricsForVideo });
+        if (noLyricsForVideo !== videoId) {
+          fetchLyrics(videoId, { silent: hasLyricsForVideo });
+        }
       }
     }
   }
@@ -1795,7 +1800,8 @@
             lastActiveJobVideoId = curJob && vid ? vid : '';
             updateTopStatusLabel();
             // When a background intake/auto-fix job finishes for this video, immediately re-fetch lyrics
-            if (wasActiveForVid && !curJob && vid === currentVideoId) {
+            // unless we already got a definitive 404/no-lyrics response for it (avoids tight retry loops).
+            if (wasActiveForVid && !curJob && vid === currentVideoId && noLyricsForVideo !== vid) {
               if (isFetchingLyrics) {
                 pendingRefetchForVideo = vid;
               } else {
@@ -1810,6 +1816,7 @@
             const updatedLyrics = hasLyricsForVideo && lastLyricsVersion !== null && data.lyricsVersion > lastLyricsVersion;
             if (missingLyrics || updatedLyrics) {
               attemptedLyricsVersion = data.lyricsVersion;
+              noLyricsForVideo = '';
               if (isFetchingLyrics) {
                 pendingRefetchForVideo = vid;
               } else {
@@ -1951,6 +1958,7 @@
       isFetchingLyrics = false;
       lastLyricsVersion = null;
       attemptedLyricsVersion = null;
+      noLyricsForVideo = '';
       activeLineIndex = -1;
       updateLockButton();
       selectedFlagIssues.clear();
@@ -2040,6 +2048,7 @@
           const payload = JSON.parse(evt.data);
           const vid = currentVideoId || getVideoId();
           if (payload && payload.videoId && payload.videoId === vid) {
+            noLyricsForVideo = '';
             if (isFetchingLyrics) {
               pendingRefetchForVideo = vid;
             } else {
