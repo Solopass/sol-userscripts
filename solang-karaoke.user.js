@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.8
+// @version      1.9.9
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.8' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.9' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -1475,10 +1475,25 @@
             btnFlagWrong.textContent = '✓';
             btnFlagWrong.classList.add('solang-btn-active');
             if (trackInfo) {
-              trackInfo.textContent =
-                resp && resp.protectedCount > 0
-                  ? `Flagged (${resp.protectedCount} lines protected)`
-                  : 'Flagged for review';
+              if (resp && resp.autoFixMode === 'skipped_locked') {
+                trackInfo.textContent = 'Flagged — locked (unlock 🔒 to fix)';
+              } else if (resp && resp.autoFixMode === 'skipped_protected') {
+                trackInfo.textContent = 'Flagged — protected from auto-fix';
+              } else if (resp && resp.autoFixMode === 'unlink_reingest') {
+                trackInfo.textContent = 'Flagged — unlinking wrong alternate';
+              } else if (resp && resp.autoFixQueued) {
+                trackInfo.textContent = `Flagged — queued (#${resp.queuePosition || '?'})`;
+              } else if (resp && resp.autoFixStarted) {
+                trackInfo.textContent =
+                  resp.protectedCount > 0
+                    ? `Flagged — fixing (${resp.protectedCount} lines protected)`
+                    : 'Flagged — auto-fix started';
+              } else {
+                trackInfo.textContent =
+                  resp && resp.protectedCount > 0
+                    ? `Flagged (${resp.protectedCount} lines protected)`
+                    : 'Flagged for review';
+              }
             }
             setTimeout(() => {
               btnFlagWrong.textContent = '🚩';
