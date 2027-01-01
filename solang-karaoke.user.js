@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.15
+// @version      1.9.16
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.15' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.16' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -137,7 +137,7 @@
             if (settled) return;
             settled = true;
             cleanup();
-            reject(new Error('Network error: ' + (err.error || 'GM_xmlhttpRequest failed')));
+            reject(new Error('Network error: ' + ((err && err.error) || 'GM_xmlhttpRequest failed')));
           },
           ontimeout: () => {
             if (settled) return;
@@ -1774,7 +1774,12 @@
               flagSubmitBtn.disabled = false;
             }, 2500);
           } else {
-            if (trackInfo) trackInfo.textContent = 'Could not flag lyrics';
+            let errMsg = '';
+            try {
+              const errBody = await res.json();
+              if (errBody && errBody.error) errMsg = String(errBody.error);
+            } catch (_) {}
+            if (trackInfo) trackInfo.textContent = errMsg || 'Could not flag lyrics';
             btnFlagWrong.disabled = false;
             flagSubmitBtn.disabled = false;
           }
@@ -2885,16 +2890,25 @@
         try {
           const payload = JSON.parse(evt.data);
           const vid = currentVideoId || getVideoId();
-          if (payload && payload.videoId === vid && typeof payload.globalOffset === 'number' && Number.isFinite(payload.globalOffset)) {
-            if (songData) songData.globalOffset = payload.globalOffset;
-            if (!settings.videoOffsets || typeof settings.videoOffsets !== 'object') settings.videoOffsets = {};
-            settings.videoOffsets[vid] = 0;
-            if (settings.savedOffsets && typeof settings.savedOffsets === 'object') {
-              delete settings.savedOffsets[vid];
+          if (payload && payload.videoId === vid) {
+            const hasOffset = typeof payload.globalOffset === 'number' && Number.isFinite(payload.globalOffset);
+            const hasIntro = typeof payload.introSkipTime === 'number' && Number.isFinite(payload.introSkipTime);
+            if (hasOffset || hasIntro) {
+              if (songData) {
+                if (hasOffset) songData.globalOffset = payload.globalOffset;
+                if (hasIntro) songData.introSkipTime = payload.introSkipTime;
+              }
+              if (hasOffset) {
+                if (!settings.videoOffsets || typeof settings.videoOffsets !== 'object') settings.videoOffsets = {};
+                settings.videoOffsets[vid] = 0;
+                if (settings.savedOffsets && typeof settings.savedOffsets === 'object') {
+                  delete settings.savedOffsets[vid];
+                }
+                setStored('settings', settings);
+              }
+              applySettings();
+              updateLyrics(getVideo()?.currentTime || 0);
             }
-            setStored('settings', settings);
-            applySettings();
-            updateLyrics(getVideo()?.currentTime || 0);
           }
         } catch (_) {}
       });
