@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.14
+// @version      1.9.15
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.14' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.15' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -96,13 +96,35 @@
         : (typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function' ? GM.xmlHttpRequest : null);
 
       if (gmXhr) {
-        gmXhr({
+        const externalSignal = options.signal;
+        if (externalSignal && externalSignal.aborted) {
+          const abortErr = externalSignal.reason || new Error('Request aborted');
+          return reject(abortErr);
+        }
+        let reqHandle = null;
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          try { if (reqHandle && typeof reqHandle.abort === 'function') reqHandle.abort(); } catch (_) {}
+          const abortErr = (externalSignal && externalSignal.reason) || new Error('Request aborted');
+          if (abortErr && !abortErr.name) abortErr.name = 'AbortError';
+          reject(abortErr);
+        };
+        const cleanup = () => {
+          if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+        };
+        if (externalSignal) externalSignal.addEventListener('abort', onAbort, { once: true });
+        reqHandle = gmXhr({
           method: options.method || 'GET',
           url: url,
           headers: options.headers || {},
           data: options.body || null,
-          timeout: options.timeout || 15000,
+          timeout: typeof options.timeout === 'number' && options.timeout > 0 ? options.timeout : 60000,
           onload: (res) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
             resolve({
               ok: res.status >= 200 && res.status < 300,
               status: res.status,
@@ -111,8 +133,20 @@
               text: async () => res.responseText
             });
           },
-          onerror: (err) => reject(new Error('Network error: ' + (err.error || 'GM_xmlhttpRequest failed'))),
-          ontimeout: () => reject(new Error('Request timed out'))
+          onerror: (err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error('Network error: ' + (err.error || 'GM_xmlhttpRequest failed')));
+          },
+          ontimeout: () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            const timeoutErr = new Error('Request timed out');
+            timeoutErr.name = 'TimeoutError';
+            reject(timeoutErr);
+          }
         });
       } else {
         fetch(url, options).then(resolve).catch(reject);
@@ -1313,13 +1347,18 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ videoId: vid, mode: 'auto', async: true }),
-          timeout: 30000,
+          timeout: 60000,
         });
         if (!res || !res.ok) {
           await showQuickActionError(res, 'Fix Unverified failed to start.', vid);
         }
       } catch (err) {
-        await showQuickActionError(null, err && err.message ? String(err.message) : 'Fix Unverified request failed.', vid);
+        if (err && err.name === 'TimeoutError') {
+          const trackInfoEl = overlay.querySelector('#solang-track-info');
+          if (trackInfoEl) trackInfoEl.textContent = 'Still running on server — waiting for status...';
+        } else {
+          await showQuickActionError(null, err && err.message ? String(err.message) : 'Fix Unverified request failed.', vid);
+        }
       } finally {
         setQuickActionPending(false);
       }
@@ -1360,13 +1399,18 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
-          timeout: 30000,
+          timeout: 60000,
         });
         if (!res || !res.ok) {
           await showQuickActionError(res, 'Vocal Align failed to start.', vid);
         }
       } catch (err) {
-        await showQuickActionError(null, err && err.message ? String(err.message) : 'Vocal Align request failed.', vid);
+        if (err && err.name === 'TimeoutError') {
+          const trackInfoEl = overlay.querySelector('#solang-track-info');
+          if (trackInfoEl) trackInfoEl.textContent = 'Still running on server — waiting for status...';
+        } else {
+          await showQuickActionError(null, err && err.message ? String(err.message) : 'Vocal Align request failed.', vid);
+        }
       } finally {
         setQuickActionPending(false);
       }
@@ -1389,13 +1433,18 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ videoId: vid, action: 'deep_retry' }),
-          timeout: 30000,
+          timeout: 60000,
         });
         if (!res || !res.ok) {
           await showQuickActionError(res, 'Deep Retry failed to start.', vid);
         }
       } catch (err) {
-        await showQuickActionError(null, err && err.message ? String(err.message) : 'Deep Retry request failed.', vid);
+        if (err && err.name === 'TimeoutError') {
+          const trackInfoEl = overlay.querySelector('#solang-track-info');
+          if (trackInfoEl) trackInfoEl.textContent = 'Still running on server — waiting for status...';
+        } else {
+          await showQuickActionError(null, err && err.message ? String(err.message) : 'Deep Retry request failed.', vid);
+        }
       } finally {
         setQuickActionPending(false);
       }
@@ -1684,6 +1733,7 @@
         gmFetch(`${SERVER_URL}/api/companion/flag-wrong`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          timeout: 60000,
           body: JSON.stringify(payload)
         }).then(async (res) => {
           if (res && res.ok) {
@@ -1728,8 +1778,13 @@
             btnFlagWrong.disabled = false;
             flagSubmitBtn.disabled = false;
           }
-        }).catch(() => {
-          if (trackInfo) trackInfo.textContent = 'Solang (:3000) not reachable';
+        }).catch((err) => {
+          if (trackInfo) {
+            trackInfo.textContent =
+              err && err.name === 'TimeoutError'
+                ? 'Flag sent — server still processing'
+                : 'Solang (:3000) not reachable';
+          }
           btnFlagWrong.disabled = false;
           flagSubmitBtn.disabled = false;
         });
