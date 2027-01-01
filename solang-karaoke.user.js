@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.10
+// @version      1.9.11
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.10' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.11' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -1022,6 +1022,7 @@
       <div style="font-size:10px;font-weight:700;color:#cbd5e1;margin-top:2px;">Where is it wrong?</div>
       <div class="solang-drawer-btn-group" id="solang-flag-scope-group" style="display:flex;gap:4px;flex-wrap:wrap;">
         <button type="button" class="solang-btn-icon solang-btn-active" data-scope="full">Whole song</button>
+        <button type="button" class="solang-btn-icon" data-scope="before" id="solang-scope-before-btn">Before here (0:00)</button>
         <button type="button" class="solang-btn-icon" data-scope="from" id="solang-scope-from-btn">From here (0:00)</button>
         <button type="button" class="solang-btn-icon" data-scope="range">Range</button>
       </div>
@@ -1033,7 +1034,7 @@
         <button type="button" class="solang-btn-icon" id="solang-flag-set-end" title="Use current video time as end">Now</button>
       </div>
       <div id="solang-flag-offset-row" style="display:none;align-items:center;gap:4px;font-size:10px;color:#cbd5e1;flex-wrap:wrap;">
-        <span>Tail shift:</span>
+        <span>Shift:</span>
         <button type="button" class="solang-btn-icon" data-tail-shift="-2">-2s</button>
         <button type="button" class="solang-btn-icon" data-tail-shift="-1">-1s</button>
         <button type="button" class="solang-btn-icon solang-btn-active" data-tail-shift="0">Auto</button>
@@ -1274,16 +1275,27 @@
       e.stopPropagation();
       const vid = getVideoId() || currentVideoId;
       if (!vid) return;
+      const trackInfo = overlay.querySelector('#solang-track-info');
+      const scoped = buildCurrentScopePayload();
+      if (scoped && scoped.error) {
+        if (trackInfo) trackInfo.textContent = scoped.error;
+        return;
+      }
+      const scopePayload = scoped && scoped.scope ? scoped.scope : undefined;
       closeFlagDrawer();
       activeJobStage = 'aligning';
-      activeJobDetail = 'Starting Whisper Vocal Align...';
+      activeJobDetail = scopePayload
+        ? 'Starting scoped Whisper Vocal Align...'
+        : 'Starting Whisper Vocal Align...';
       fetchStartedAt = Date.now();
       updateTopStatusLabel();
       try {
+        const body = { videoId: vid, async: true };
+        if (scopePayload) body.scope = scopePayload;
         const res = await gmFetch(`${SERVER_URL}/api/companion/vocal-align`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ videoId: vid }),
+          body: JSON.stringify(body),
         });
         if (!res || !res.ok) {
           activeJobStage = '';
@@ -1337,6 +1349,7 @@
   const flagSubmitBtn = overlay.querySelector('#solang-flag-submit');
   const flagChips = overlay.querySelectorAll('.solang-flag-chip');
   const flagScopeBtns = overlay.querySelectorAll('[data-scope]');
+  const flagScopeBeforeBtn = overlay.querySelector('#solang-scope-before-btn');
   const flagScopeFromBtn = overlay.querySelector('#solang-scope-from-btn');
   const flagRangeRow = overlay.querySelector('#solang-flag-range-row');
   const flagStartInput = overlay.querySelector('#solang-flag-start');
@@ -1368,8 +1381,20 @@
   const updateFlagScopeUI = () => {
     const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
     const displayFrom = flagScopeStartSec !== null ? flagScopeStartSec : nowSec;
+    const displayBefore = flagScopeEndSec !== null ? flagScopeEndSec : nowSec;
+    if (flagScopeBeforeBtn) flagScopeBeforeBtn.textContent = `Before here (${formatFlagTime(displayBefore)})`;
     if (flagScopeFromBtn) flagScopeFromBtn.textContent = `From here (${formatFlagTime(displayFrom)})`;
     if (quickOpenEditorBtn) quickOpenEditorBtn.textContent = `✏️ Open in Editor (${formatFlagTime(nowSec)})`;
+    if (quickVocalAlignBtn) {
+      quickVocalAlignBtn.textContent =
+        flagScopeType === 'before'
+          ? `🎙 Align Before (${formatFlagTime(displayBefore)})`
+          : flagScopeType === 'from'
+            ? `🎙 Align From (${formatFlagTime(displayFrom)})`
+            : flagScopeType === 'range'
+              ? '🎙 Align Range'
+              : '🎙 Vocal Align';
+    }
     flagScopeBtns.forEach((b) => b.classList.toggle('solang-btn-active', b.getAttribute('data-scope') === flagScopeType));
     if (flagRangeRow) flagRangeRow.style.display = flagScopeType === 'range' ? 'flex' : 'none';
     const showTailShift = flagScopeType !== 'full' && selectedFlagIssues.has('wrong_timing');
@@ -1379,6 +1404,36 @@
       b.classList.toggle('solang-btn-active', val === flagOffsetDelta);
     });
   };
+
+  function buildCurrentScopePayload() {
+    const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
+    if (flagScopeType === 'before') {
+      const en = flagScopeEndSec !== null ? flagScopeEndSec : nowSec;
+      return { scope: { type: 'range', endSec: en } };
+    }
+    if (flagScopeType === 'from') {
+      const s = flagScopeStartSec !== null ? flagScopeStartSec : nowSec;
+      return { scope: { type: 'from', startSec: s } };
+    }
+    if (flagScopeType === 'range') {
+      const s = flagStartInput ? parseFlagTime(flagStartInput.value) : flagScopeStartSec;
+      const en = flagEndInput ? parseFlagTime(flagEndInput.value) : flagScopeEndSec;
+      if (s === null && en === null) {
+        return { error: 'Enter a start or end time for Range' };
+      }
+      if (s !== null && en !== null && en <= s) {
+        return { error: 'Range end must be after start' };
+      }
+      return {
+        scope: {
+          type: 'range',
+          ...(s !== null ? { startSec: s } : {}),
+          ...(en !== null ? { endSec: en } : {}),
+        },
+      };
+    }
+    return { scope: undefined };
+  }
 
   const resetFlagScope = () => {
     flagScopeType = 'full';
@@ -1425,7 +1480,10 @@
         const nextScope = btn.getAttribute('data-scope') || 'full';
         const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
         flagScopeType = nextScope;
-        if (nextScope === 'from') {
+        if (nextScope === 'before') {
+          flagScopeStartSec = null;
+          flagScopeEndSec = nowSec;
+        } else if (nextScope === 'from') {
           flagScopeStartSec = nowSec;
           flagScopeEndSec = null;
         } else if (nextScope === 'range') {
@@ -1506,7 +1564,10 @@
       showFlagDrawer = !showFlagDrawer;
       if (showFlagDrawer) {
         const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
-        if (flagScopeType === 'full') flagScopeStartSec = nowSec;
+        if (flagScopeType === 'full') {
+          flagScopeStartSec = nowSec;
+          flagScopeEndSec = nowSec;
+        }
         updateFlagScopeUI();
       }
       flagDrawer.classList.toggle('solang-drawer-open', showFlagDrawer);
@@ -1526,23 +1587,12 @@
           if (trackInfo) trackInfo.textContent = 'Pick at least one issue or enter a note';
           return;
         }
-        let scopePayload = undefined;
-        if (flagScopeType === 'from') {
-          const s = flagScopeStartSec !== null ? flagScopeStartSec : Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
-          scopePayload = { type: 'from', startSec: s };
-        } else if (flagScopeType === 'range') {
-          const s = flagStartInput ? parseFlagTime(flagStartInput.value) : flagScopeStartSec;
-          const en = flagEndInput ? parseFlagTime(flagEndInput.value) : flagScopeEndSec;
-          if (s === null && en === null) {
-            if (trackInfo) trackInfo.textContent = 'Enter a start or end time for Range';
-            return;
-          }
-          if (s !== null && en !== null && en <= s) {
-            if (trackInfo) trackInfo.textContent = 'Range end must be after start';
-            return;
-          }
-          scopePayload = { type: 'range', ...(s !== null ? { startSec: s } : {}), ...(en !== null ? { endSec: en } : {}) };
+        const scoped = buildCurrentScopePayload();
+        if (scoped.error) {
+          if (trackInfo) trackInfo.textContent = scoped.error;
+          return;
         }
+        const scopePayload = scoped.scope;
         const payload = { videoId: vid, issues, note };
         if (scopePayload) payload.scope = scopePayload;
         if (flagScopeType !== 'full' && flagOffsetDelta !== 0) payload.offsetDelta = flagOffsetDelta;
