@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.11
+// @version      1.9.14
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.11' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.14' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -365,9 +365,12 @@
     return 0.0;
   }
 
+  const offsetSaveSeq = {};
   function persistOffsetToServer(vid, netOffset) {
     if (!vid) return;
     if (offsetSaveTimers[vid]) clearTimeout(offsetSaveTimers[vid]);
+    const mySeq = (offsetSaveSeq[vid] || 0) + 1;
+    offsetSaveSeq[vid] = mySeq;
     offsetSaveTimers[vid] = setTimeout(() => {
       delete offsetSaveTimers[vid];
       gmFetch(`${SERVER_URL}/api/companion/offset`, {
@@ -375,6 +378,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ videoId: vid, globalOffset: netOffset })
       }).then((res) => (res && res.ok ? res.json() : null)).then((result) => {
+        if (offsetSaveSeq[vid] !== mySeq) return;
         // Remember the value the Library now holds, so the next load can tell this nudge is already in it
         if (result && result.persisted) {
           if (!settings.savedOffsets || typeof settings.savedOffsets !== 'object') settings.savedOffsets = {};
@@ -390,6 +394,7 @@
   let isFetchingLyrics = false;
   let inFlightFetchId = 0;
   let inFlightVideoId = '';
+  let activeFetchController = null;
   let currentVideoId = '';
   let activeLineIndex = -1;
   let isDragging = false;
@@ -1001,10 +1006,17 @@
 
     <!-- Grouped 1-Click Fix & Flag Drawer -->
     <div class="solang-drawer" id="solang-flag-drawer">
-      <div style="font-size:10px;font-weight:700;color:#38bdf8;letter-spacing:0.03em;text-transform:uppercase;">1-Click Fixes</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <div style="font-size:10px;font-weight:700;color:#38bdf8;letter-spacing:0.03em;text-transform:uppercase;">1-Click Fixes</div>
+        <span id="solang-verified-badge" style="display:none;font-size:10px;font-weight:600;color:#6ee7b7;background:rgba(6,78,59,0.55);border:1px solid rgba(16,185,129,0.45);border-radius:999px;padding:1px 6px;"></span>
+      </div>
+      <div id="solang-fix-unverified-wrap" style="display:none;flex-direction:column;gap:3px;padding:6px 8px;margin-bottom:5px;border-radius:8px;background:rgba(6,78,59,0.42);border:1px solid rgba(16,185,129,0.5);">
+        <button type="button" class="solang-btn-icon" id="solang-quick-fix-unverified" style="display:flex;width:100%;justify-content:center;align-items:center;gap:5px;padding:5px 8px;font-weight:700;color:#ecfdf5;background:#059669;border-color:#34d399;" title="Fix unverified spans (text + timing) while keeping verified lines untouched">✨ Fix Unverified</button>
+        <div id="solang-fix-unverified-sub" style="font-size:10px;color:#a7f3d0;text-align:center;">Keeps verified lines safe</div>
+      </div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px;">
         <button type="button" class="solang-btn-icon" id="solang-quick-vocal-align" title="Run RX 9070 Whisper Vocal Align on this video">🎙 Vocal Align</button>
-        <button type="button" class="solang-btn-icon" id="solang-quick-deep-retry" title="Re-fetch lyrics and re-align from scratch">🔁 Deep Retry</button>
+        <button type="button" class="solang-btn-icon" id="solang-quick-deep-retry" title="Start over: re-fetch lyrics and re-align from scratch">🔁 Deep Retry</button>
         <button type="button" class="solang-btn-icon" id="solang-quick-open-editor" title="Open Manual Editor at current playback time">✏️ Open in Editor (0:00)</button>
       </div>
       <div style="font-size:10px;font-weight:700;color:#fcd34d;letter-spacing:0.03em;text-transform:uppercase;">Timing &amp; Video</div>
@@ -1260,9 +1272,59 @@
     });
   }
 
+  const quickFixUnverifiedBtn = overlay.querySelector('#solang-quick-fix-unverified');
+  const verifiedBadgeEl = overlay.querySelector('#solang-verified-badge');
   const quickVocalAlignBtn = overlay.querySelector('#solang-quick-vocal-align');
   const quickDeepRetryBtn = overlay.querySelector('#solang-quick-deep-retry');
   const quickOpenEditorBtn = overlay.querySelector('#solang-quick-open-editor');
+  let quickActionPending = false;
+  const setQuickActionPending = (pending) => {
+    quickActionPending = Boolean(pending);
+    [quickFixUnverifiedBtn, quickVocalAlignBtn, quickDeepRetryBtn].forEach((btn) => {
+      if (btn) btn.disabled = quickActionPending;
+    });
+  };
+  const showQuickActionError = async (res, fallbackMsg, targetVid) => {
+    const errData = res ? await res.json().catch(() => null) : null;
+    if (targetVid && (getVideoId() || currentVideoId) !== targetVid) return;
+    const trackInfo = overlay.querySelector('#solang-track-info');
+    if (trackInfo) {
+      trackInfo.textContent = errData && errData.error ? String(errData.error) : fallbackMsg;
+    }
+    activeJobStage = '';
+    activeJobDetail = '';
+    fetchStartedAt = 0;
+    updateTopStatusLabel();
+  };
+  if (quickFixUnverifiedBtn) {
+    quickFixUnverifiedBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (quickActionPending) return;
+      const vid = getVideoId() || currentVideoId;
+      if (!vid) return;
+      setQuickActionPending(true);
+      closeFlagDrawer();
+      activeJobStage = 'aligning';
+      activeJobDetail = 'Fixing unverified spans around verified lines...';
+      fetchStartedAt = Date.now();
+      updateTopStatusLabel();
+      try {
+        const res = await gmFetch(`${SERVER_URL}/api/companion/fix-unverified`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ videoId: vid, mode: 'auto', async: true }),
+          timeout: 30000,
+        });
+        if (!res || !res.ok) {
+          await showQuickActionError(res, 'Fix Unverified failed to start.', vid);
+        }
+      } catch (err) {
+        await showQuickActionError(null, err && err.message ? String(err.message) : 'Fix Unverified request failed.', vid);
+      } finally {
+        setQuickActionPending(false);
+      }
+    });
+  }
   if (quickOpenEditorBtn) {
     quickOpenEditorBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1273,6 +1335,7 @@
   if (quickVocalAlignBtn) {
     quickVocalAlignBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
+      if (quickActionPending) return;
       const vid = getVideoId() || currentVideoId;
       if (!vid) return;
       const trackInfo = overlay.querySelector('#solang-track-info');
@@ -1282,6 +1345,7 @@
         return;
       }
       const scopePayload = scoped && scoped.scope ? scoped.scope : undefined;
+      setQuickActionPending(true);
       closeFlagDrawer();
       activeJobStage = 'aligning';
       activeJobDetail = scopePayload
@@ -1296,26 +1360,25 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
+          timeout: 30000,
         });
         if (!res || !res.ok) {
-          activeJobStage = '';
-          activeJobDetail = '';
-          fetchStartedAt = 0;
-          updateTopStatusLabel();
+          await showQuickActionError(res, 'Vocal Align failed to start.', vid);
         }
-      } catch (_) {
-        activeJobStage = '';
-        activeJobDetail = '';
-        fetchStartedAt = 0;
-        updateTopStatusLabel();
+      } catch (err) {
+        await showQuickActionError(null, err && err.message ? String(err.message) : 'Vocal Align request failed.', vid);
+      } finally {
+        setQuickActionPending(false);
       }
     });
   }
   if (quickDeepRetryBtn) {
     quickDeepRetryBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
+      if (quickActionPending) return;
       const vid = getVideoId() || currentVideoId;
       if (!vid) return;
+      setQuickActionPending(true);
       closeFlagDrawer();
       activeJobStage = 'generating';
       activeJobDetail = 'Deep Retry queued...';
@@ -1326,18 +1389,15 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ videoId: vid, action: 'deep_retry' }),
+          timeout: 30000,
         });
         if (!res || !res.ok) {
-          activeJobStage = '';
-          activeJobDetail = '';
-          fetchStartedAt = 0;
-          updateTopStatusLabel();
+          await showQuickActionError(res, 'Deep Retry failed to start.', vid);
         }
-      } catch (_) {
-        activeJobStage = '';
-        activeJobDetail = '';
-        fetchStartedAt = 0;
-        updateTopStatusLabel();
+      } catch (err) {
+        await showQuickActionError(null, err && err.message ? String(err.message) : 'Deep Retry request failed.', vid);
+      } finally {
+        setQuickActionPending(false);
       }
     });
   }
@@ -1385,6 +1445,29 @@
     if (flagScopeBeforeBtn) flagScopeBeforeBtn.textContent = `Before here (${formatFlagTime(displayBefore)})`;
     if (flagScopeFromBtn) flagScopeFromBtn.textContent = `From here (${formatFlagTime(displayFrom)})`;
     if (quickOpenEditorBtn) quickOpenEditorBtn.textContent = `✏️ Open in Editor (${formatFlagTime(nowSec)})`;
+    const totalLines = Array.isArray(songData && songData.lyrics) ? songData.lyrics.length : 0;
+    const verifiedLines = totalLines > 0 ? songData.lyrics.filter((l) => Boolean(l && l.verified)).length : 0;
+    const unverifiedLines = Math.max(0, totalLines - verifiedLines);
+    const fixUnverifiedWrapEl = overlay.querySelector('#solang-fix-unverified-wrap');
+    const fixUnverifiedSubEl = overlay.querySelector('#solang-fix-unverified-sub');
+    if (verifiedBadgeEl) {
+      if (verifiedLines > 0) {
+        verifiedBadgeEl.textContent = `${verifiedLines} verified · ${unverifiedLines} to fix`;
+        verifiedBadgeEl.style.display = 'inline-block';
+      } else {
+        verifiedBadgeEl.style.display = 'none';
+      }
+    }
+    if (fixUnverifiedWrapEl) {
+      fixUnverifiedWrapEl.style.display = verifiedLines > 0 && unverifiedLines > 0 ? 'flex' : 'none';
+    }
+    if (quickFixUnverifiedBtn) {
+      quickFixUnverifiedBtn.textContent =
+        unverifiedLines > 0 ? `✨ Fix Unverified (${unverifiedLines})` : '✨ Fix Unverified';
+    }
+    if (fixUnverifiedSubEl) {
+      fixUnverifiedSubEl.textContent = `Keeps ${verifiedLines} verified (protected) safe · Auto mode`;
+    }
     if (quickVocalAlignBtn) {
       quickVocalAlignBtn.textContent =
         flagScopeType === 'before'
@@ -2149,6 +2232,12 @@
       pendingRefetchForVideo = videoId;
       return;
     }
+    if (activeFetchController) {
+      try { activeFetchController.abort(); } catch (_) {}
+      activeFetchController = null;
+    }
+    const fetchController = typeof AbortController === 'function' ? new AbortController() : null;
+    activeFetchController = fetchController;
     const myFetchId = ++inFlightFetchId;
     inFlightVideoId = videoId;
     const statusPill = overlay.querySelector('#solang-status-pill');
@@ -2170,7 +2259,10 @@
       fetchStartedAt = Date.now();
       updateTopStatusLabel();
       if (!silent) applySettings();
-      const res = await gmFetch(`${SERVER_URL}/api/companion/lyrics?videoId=${encodeURIComponent(videoId)}`, { timeout: 120000 });
+      const res = await gmFetch(
+        `${SERVER_URL}/api/companion/lyrics?videoId=${encodeURIComponent(videoId)}`,
+        fetchController ? { timeout: 120000, signal: fetchController.signal } : { timeout: 120000 }
+      );
       if (currentVideoId !== videoId || myFetchId !== inFlightFetchId) return;
       if (res.ok) {
         const data = await res.json().catch(() => null);
@@ -2180,6 +2272,7 @@
           hasLyricsForVideo = true;
           noLyricsForVideo = '';
           currentVideoId = videoId;
+          updateFlagScopeUI();
           if (typeof data.lyricsVersion === 'number') {
             lastLyricsVersion = data.lyricsVersion;
             attemptedLyricsVersion = data.lyricsVersion;
@@ -2214,6 +2307,7 @@
       // No lyrics found — close the overlay without touching saved visibility preference
       songData = null;
       hasLyricsForVideo = false;
+      updateFlagScopeUI();
       noLyricsForVideo = videoId;
       activeLineIndex = -1;
       applySettings();
@@ -2257,6 +2351,7 @@
         isFetchingLyrics = false;
         fetchStartedAt = 0;
         inFlightVideoId = '';
+        activeFetchController = null;
         updateTopStatusLabel();
       }
       if (currentVideoId === videoId && pendingRefetchForVideo === videoId) {
@@ -2543,9 +2638,18 @@
               }
             }
           }
-        } catch (_) {}
+        } catch (parseErr) {
+          syncOk = false;
+          if (settings.devMode && typeof console !== 'undefined' && console.debug) {
+            console.debug('[Solang] Sync response parse error:', parseErr);
+          }
+        }
       }
-    }).catch(() => {}).finally(() => {
+    }).catch((netErr) => {
+      if (settings.devMode && typeof console !== 'undefined' && console.debug) {
+        console.debug('[Solang] Sync network error:', netErr?.message || netErr);
+      }
+    }).finally(() => {
       if (!syncOk) {
         syncBackoffMs = syncBackoffMs ? Math.min(8000, syncBackoffMs * 2) : 1000;
         nextSyncAllowedAt = Date.now() + syncBackoffMs;
@@ -2582,12 +2686,20 @@
   });
 
   // 8. Event Wire-up and Continuous Video Watcher
+  let boundVideoListeners = null;
   function bindVideoEvents() {
     const video = getVideo();
     if (!video || video === boundVideo) return;
+    if (boundVideo && boundVideoListeners) {
+      boundVideo.removeEventListener('timeupdate', boundVideoListeners.onTimeUpdate);
+      boundVideo.removeEventListener('seeking', boundVideoListeners.onSeek);
+      boundVideo.removeEventListener('seeked', boundVideoListeners.onSeek);
+      boundVideo.removeEventListener('play', boundVideoListeners.onPlay);
+      boundVideo.removeEventListener('pause', boundVideoListeners.onPause);
+      boundVideo.removeEventListener('ratechange', boundVideoListeners.onRateChange);
+    }
     boundVideo = video;
-
-    video.addEventListener('timeupdate', () => {
+    const onTimeUpdate = () => {
       updateLyrics(video.currentTime);
       if (!video.paused && settings.progressSmooth !== false) startSmoothLoop();
       const now = Date.now();
@@ -2595,27 +2707,28 @@
         lastSyncPostTime = now;
         sendSync(video);
       }
-    });
-
-    video.addEventListener('seeking', () => {
+    };
+    const onSeek = () => {
       updateLyrics(video.currentTime);
       sendSync(video, true);
-    });
-
-    video.addEventListener('seeked', () => {
-      updateLyrics(video.currentTime);
-      sendSync(video, true);
-    });
-
-    video.addEventListener('play', () => {
+    };
+    const onPlay = () => {
       startSmoothLoop();
       sendSync(video, true);
-    });
-    video.addEventListener('pause', () => {
+    };
+    const onPause = () => {
       stopSmoothLoop();
       sendSync(video, true);
-    });
-    video.addEventListener('ratechange', () => sendSync(video, true));
+    };
+    const onRateChange = () => sendSync(video, true);
+    boundVideoListeners = { onTimeUpdate, onSeek, onPlay, onPause, onRateChange };
+
+    video.addEventListener('timeupdate', onTimeUpdate);
+    video.addEventListener('seeking', onSeek);
+    video.addEventListener('seeked', onSeek);
+    video.addEventListener('play', onPlay);
+    video.addEventListener('pause', onPause);
+    video.addEventListener('ratechange', onRateChange);
   }
 
   function checkVideoChange() {
@@ -2624,6 +2737,10 @@
 
     const vid = getVideoId();
     if (!vid && currentVideoId) {
+      if (activeFetchController) {
+        try { activeFetchController.abort(); } catch (_) {}
+        activeFetchController = null;
+      }
       currentVideoId = '';
       songData = null;
       hasLyricsForVideo = false;
@@ -2631,6 +2748,10 @@
       activeLineIndex = -1;
       applySettings();
     } else if (vid && vid !== currentVideoId) {
+      if (activeFetchController) {
+        try { activeFetchController.abort(); } catch (_) {}
+        activeFetchController = null;
+      }
       currentVideoId = vid;
       songData = null;
       hasLyricsForVideo = false;
@@ -2668,11 +2789,11 @@
   window.addEventListener('popstate', checkVideoChange);
 
   // Poll video changes and maintain continuous heartbeat even when paused or on YouTube homepage
-  setInterval(() => {
+  const videoCheckIntervalId = setInterval(() => {
     checkVideoChange();
     if (isFetchingLyrics || activeJobStage) updateTopStatusLabel();
   }, 500);
-  setInterval(() => sendSync(getVideo()), 400);
+  const syncIntervalId = setInterval(() => sendSync(getVideo()), 400);
 
   // Progressive-enhancement SSE listener for instant settings, offset, and lock sync.
   // Browsers that block loopback EventSource from HTTPS YouTube gracefully keep the 400ms sync loop.
@@ -2779,6 +2900,12 @@
     }
   }
   window.addEventListener('beforeunload', () => {
+    clearInterval(videoCheckIntervalId);
+    clearInterval(syncIntervalId);
+    if (activeFetchController) {
+      try { activeFetchController.abort(); } catch (_) {}
+      activeFetchController = null;
+    }
     if (sseReconnectTimer) {
       clearTimeout(sseReconnectTimer);
       sseReconnectTimer = null;
