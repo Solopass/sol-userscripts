@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.9
+// @version      1.9.10
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.9' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.10' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -405,6 +405,7 @@
   let flagOffsetDelta = 0;
   let fetchStartedAt = 0;
   let activeJobStage = '';
+  let activeJobDetail = '';
   let lastActiveJobVideoId = '';
   let pendingRefetchForVideo = '';
   let lastLyricsVersion = null;
@@ -985,6 +986,8 @@
       </div>
     </div>
 
+    <div id="solang-progress-toast" style="display:none;align-items:center;justify-content:center;gap:6px;margin:4px auto 2px;padding:4px 10px;border-radius:999px;background:rgba(14,165,233,0.18);border:1px solid rgba(56,189,248,0.45);color:#bae6fd;font-size:11px;font-weight:600;max-width:92%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+
     <div class="solang-lyrics-stage">
       <div class="solang-prev-line" id="solang-prev-line" style="display:none;"></div>
       <div class="solang-hangul" id="solang-hangul">Ready for playback</div>
@@ -996,16 +999,25 @@
       <div class="solang-next-line" id="solang-next-line"></div>
     </div>
 
-    <!-- Flag Wrong Lyrics Issue Picker Drawer -->
+    <!-- Grouped 1-Click Fix & Flag Drawer -->
     <div class="solang-drawer" id="solang-flag-drawer">
-      <div style="font-size:10px;font-weight:700;color:#fcd34d;">What's wrong with these lyrics?</div>
-      <div class="solang-flag-grid" id="solang-flag-grid">
-        <button type="button" class="solang-flag-chip" data-issue="wrong_song">Wrong song / artist</button>
+      <div style="font-size:10px;font-weight:700;color:#38bdf8;letter-spacing:0.03em;text-transform:uppercase;">1-Click Fixes</div>
+      <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px;">
+        <button type="button" class="solang-btn-icon" id="solang-quick-vocal-align" title="Run RX 9070 Whisper Vocal Align on this video">🎙 Vocal Align</button>
+        <button type="button" class="solang-btn-icon" id="solang-quick-deep-retry" title="Re-fetch lyrics and re-align from scratch">🔁 Deep Retry</button>
+        <button type="button" class="solang-btn-icon" id="solang-quick-open-editor" title="Open Manual Editor at current playback time">✏️ Open in Editor (0:00)</button>
+      </div>
+      <div style="font-size:10px;font-weight:700;color:#fcd34d;letter-spacing:0.03em;text-transform:uppercase;">Timing &amp; Video</div>
+      <div class="solang-flag-grid" id="solang-flag-grid-timing">
         <button type="button" class="solang-flag-chip" data-issue="wrong_timing">Timing / sync off</button>
+        <button type="button" class="solang-flag-chip" data-issue="wrong_video">Wrong video / version</button>
+      </div>
+      <div style="font-size:10px;font-weight:700;color:#fcd34d;letter-spacing:0.03em;text-transform:uppercase;margin-top:2px;">Lyrics &amp; Translation</div>
+      <div class="solang-flag-grid" id="solang-flag-grid">
         <button type="button" class="solang-flag-chip" data-issue="wrong_lyrics">Wrong lyrics</button>
+        <button type="button" class="solang-flag-chip" data-issue="wrong_song">Wrong song / artist</button>
         <button type="button" class="solang-flag-chip" data-issue="wrong_translation">Bad / missing English</button>
         <button type="button" class="solang-flag-chip" data-issue="missing_verses">Missing verses</button>
-        <button type="button" class="solang-flag-chip" data-issue="wrong_video">Wrong video / version</button>
       </div>
       <div style="font-size:10px;font-weight:700;color:#cbd5e1;margin-top:2px;">Where is it wrong?</div>
       <div class="solang-drawer-btn-group" id="solang-flag-scope-group" style="display:flex;gap:4px;flex-wrap:wrap;">
@@ -1227,18 +1239,94 @@
     });
   }
 
+  const openInEditorAtCurrentTime = () => {
+    const vid = getVideoId() || currentVideoId;
+    const trackInfo = overlay.querySelector('#solang-track-info');
+    if (!vid) {
+      if (trackInfo) trackInfo.textContent = 'No YouTube video detected yet';
+      return;
+    }
+    const nowSec = Math.max(0, Math.floor(getVideo()?.currentTime || 0));
+    const targetUrl = `${SERVER_URL}/?video=${encodeURIComponent(vid)}&tab=table&t=${nowSec}`;
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  };
+
   const btnManualEdit = overlay.querySelector('#solang-btn-manual-edit');
   if (btnManualEdit) {
     btnManualEdit.addEventListener('click', (e) => {
       e.stopPropagation();
+      openInEditorAtCurrentTime();
+    });
+  }
+
+  const quickVocalAlignBtn = overlay.querySelector('#solang-quick-vocal-align');
+  const quickDeepRetryBtn = overlay.querySelector('#solang-quick-deep-retry');
+  const quickOpenEditorBtn = overlay.querySelector('#solang-quick-open-editor');
+  if (quickOpenEditorBtn) {
+    quickOpenEditorBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openInEditorAtCurrentTime();
+      closeFlagDrawer();
+    });
+  }
+  if (quickVocalAlignBtn) {
+    quickVocalAlignBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
       const vid = getVideoId() || currentVideoId;
-      const trackInfo = overlay.querySelector('#solang-track-info');
-      if (!vid) {
-        if (trackInfo) trackInfo.textContent = 'No YouTube video detected yet';
-        return;
+      if (!vid) return;
+      closeFlagDrawer();
+      activeJobStage = 'aligning';
+      activeJobDetail = 'Starting Whisper Vocal Align...';
+      fetchStartedAt = Date.now();
+      updateTopStatusLabel();
+      try {
+        const res = await gmFetch(`${SERVER_URL}/api/companion/vocal-align`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ videoId: vid }),
+        });
+        if (!res || !res.ok) {
+          activeJobStage = '';
+          activeJobDetail = '';
+          fetchStartedAt = 0;
+          updateTopStatusLabel();
+        }
+      } catch (_) {
+        activeJobStage = '';
+        activeJobDetail = '';
+        fetchStartedAt = 0;
+        updateTopStatusLabel();
       }
-      const targetUrl = `${SERVER_URL}/?video=${encodeURIComponent(vid)}&tab=table`;
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    });
+  }
+  if (quickDeepRetryBtn) {
+    quickDeepRetryBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const vid = getVideoId() || currentVideoId;
+      if (!vid) return;
+      closeFlagDrawer();
+      activeJobStage = 'generating';
+      activeJobDetail = 'Deep Retry queued...';
+      fetchStartedAt = Date.now();
+      updateTopStatusLabel();
+      try {
+        const res = await gmFetch(`${SERVER_URL}/api/companion/review-action`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ videoId: vid, action: 'deep_retry' }),
+        });
+        if (!res || !res.ok) {
+          activeJobStage = '';
+          activeJobDetail = '';
+          fetchStartedAt = 0;
+          updateTopStatusLabel();
+        }
+      } catch (_) {
+        activeJobStage = '';
+        activeJobDetail = '';
+        fetchStartedAt = 0;
+        updateTopStatusLabel();
+      }
     });
   }
 
@@ -1281,6 +1369,7 @@
     const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
     const displayFrom = flagScopeStartSec !== null ? flagScopeStartSec : nowSec;
     if (flagScopeFromBtn) flagScopeFromBtn.textContent = `From here (${formatFlagTime(displayFrom)})`;
+    if (quickOpenEditorBtn) quickOpenEditorBtn.textContent = `✏️ Open in Editor (${formatFlagTime(nowSec)})`;
     flagScopeBtns.forEach((b) => b.classList.toggle('solang-btn-active', b.getAttribute('data-scope') === flagScopeType));
     if (flagRangeRow) flagRangeRow.style.display = flagScopeType === 'range' ? 'flex' : 'none';
     const showTailShift = flagScopeType !== 'full' && selectedFlagIssues.has('wrong_timing');
@@ -2130,6 +2219,20 @@
   }
 
   function updateTopStatusLabel() {
+    const progressToast = overlay.querySelector('#solang-progress-toast');
+    if (progressToast) {
+      if (activeJobDetail) {
+        progressToast.textContent = activeJobDetail;
+        progressToast.style.display = 'inline-flex';
+      } else if (activeJobStage) {
+        const stageText = activeJobStage === 'linking' ? 'Linking alternate video...' : activeJobStage === 'generating' ? 'Fetching & syncing lyrics...' : 'Aligning vocals...';
+        progressToast.textContent = stageText;
+        progressToast.style.display = 'inline-flex';
+      } else {
+        progressToast.style.display = 'none';
+        progressToast.textContent = '';
+      }
+    }
     if (!topBtn) return;
     const labelEl = topBtn.querySelector('.solang-top-label');
     if (!labelEl) return;
@@ -2139,9 +2242,9 @@
         generating: 'Generating',
         aligning: 'Aligning'
       };
-      const label = stageMap[activeJobStage] || 'Syncing';
+      const label = activeJobDetail && activeJobDetail.length <= 36 ? activeJobDetail : (stageMap[activeJobStage] || 'Syncing');
       const elapsed = fetchStartedAt ? Math.max(0, Math.floor((Date.now() - fetchStartedAt) / 1000)) : 0;
-      labelEl.textContent = elapsed > 0 ? `${label}… ${elapsed}s` : `${label}…`;
+      labelEl.textContent = activeJobDetail && activeJobDetail.length <= 36 ? label : (elapsed > 0 ? `${label}… ${elapsed}s` : `${label}…`);
     } else {
       labelEl.textContent = 'Solang';
     }
@@ -2322,6 +2425,7 @@
             const curJob = vid ? data.activeJobs.find((j) => j && j.videoId === vid) : null;
             const wasActiveForVid = Boolean(vid && activeJobStage && lastActiveJobVideoId === vid);
             activeJobStage = curJob ? String(curJob.stage || '') : '';
+            activeJobDetail = curJob && typeof curJob.detail === 'string' ? curJob.detail : '';
             lastActiveJobVideoId = curJob && vid ? vid : '';
             updateTopStatusLabel();
             // When a background intake/auto-fix job finishes for this video, immediately re-fetch lyrics
@@ -2580,6 +2684,19 @@
               fetchLyrics(vid, { silent: hasLyricsForVideo });
             }
           }
+        } catch (_) {}
+      });
+      es.addEventListener('queue', (evt) => {
+        try {
+          const payload = JSON.parse(evt.data);
+          const vid = currentVideoId || getVideoId();
+          const jobs = Array.isArray(payload?.activeJobs) ? payload.activeJobs : [];
+          const curJob = vid ? jobs.find((j) => j && j.videoId === vid) : null;
+          activeJobStage = curJob ? String(curJob.stage || '') : '';
+          activeJobDetail = curJob && typeof curJob.detail === 'string' ? curJob.detail : '';
+          if (curJob && !fetchStartedAt) fetchStartedAt = Number(curJob.startedAt) || Date.now();
+          if (!curJob && !isFetchingLyrics) fetchStartedAt = 0;
+          updateTopStatusLabel();
         } catch (_) {}
       });
       es.addEventListener('lock', (evt) => {
