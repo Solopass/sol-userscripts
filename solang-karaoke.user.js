@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Solang YouTube Karaoke Sync
 // @namespace    https://solang.local/
-// @version      1.9.16
+// @version      1.9.17
 // @description  Live synced karaoke lyrics HUD directly on YouTube with Trusted Types compliance & top-right hover HUD
 // @author       Solang
 // @updateURL    https://raw.githubusercontent.com/Solopass/sol-userscripts/dev/solang-karaoke.user.js
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.16' };
+  const SOLANG_CONFIG = { initFlag: '__SOLANG_USERSCRIPT_INITIALIZED__', label: 'Userscript', banner: 'Violentmonkey Karaoke Engine', version: '1.9.17' };
   if (window[SOLANG_CONFIG.initFlag]) {
     console.log(`[Solang] ${SOLANG_CONFIG.label} already active on this tab.`);
     return;
@@ -1062,20 +1062,24 @@
       <div class="solang-flag-grid" id="solang-flag-grid">
         <button type="button" class="solang-flag-chip" data-issue="wrong_lyrics">Wrong lyrics</button>
         <button type="button" class="solang-flag-chip" data-issue="wrong_song">Wrong song / artist</button>
+        <button type="button" class="solang-flag-chip" data-issue="wrong_title">Wrong title / show name</button>
+        <button type="button" class="solang-flag-chip" data-issue="no_hangul">Romanized / no Hangul</button>
         <button type="button" class="solang-flag-chip" data-issue="wrong_translation">Bad / missing English</button>
         <button type="button" class="solang-flag-chip" data-issue="missing_verses">Missing verses</button>
       </div>
       <div style="font-size:10px;font-weight:700;color:#cbd5e1;margin-top:2px;">Where is it wrong?</div>
       <div class="solang-drawer-btn-group" id="solang-flag-scope-group" style="display:flex;gap:4px;flex-wrap:wrap;">
         <button type="button" class="solang-btn-icon solang-btn-active" data-scope="full">Whole song</button>
-        <button type="button" class="solang-btn-icon" data-scope="before" id="solang-scope-before-btn">Before here (0:00)</button>
-        <button type="button" class="solang-btn-icon" data-scope="from" id="solang-scope-from-btn">From here (0:00)</button>
+        <button type="button" class="solang-btn-icon" data-scope="before" id="solang-scope-before-btn">Fix before here (0:00)</button>
+        <button type="button" class="solang-btn-icon" data-scope="from" id="solang-scope-from-btn">Good before / fix after (0:00)</button>
         <button type="button" class="solang-btn-icon" data-scope="range">Range</button>
       </div>
       <div id="solang-flag-range-row" style="display:none;align-items:center;gap:4px;font-size:10px;color:#cbd5e1;flex-wrap:wrap;">
+        <span id="solang-flag-start-label" style="display:none;">After:</span>
         <input type="text" id="solang-flag-start" class="solang-flag-note" style="width:54px;padding:3px 5px;" placeholder="0:00" />
         <button type="button" class="solang-btn-icon" id="solang-flag-set-start" title="Use current video time as start">Now</button>
-        <span>→</span>
+        <span id="solang-flag-range-arrow">→</span>
+        <span id="solang-flag-end-label" style="display:none;">Before:</span>
         <input type="text" id="solang-flag-end" class="solang-flag-note" style="width:54px;padding:3px 5px;" placeholder="End" />
         <button type="button" class="solang-btn-icon" id="solang-flag-set-end" title="Use current video time as end">Now</button>
       </div>
@@ -1087,7 +1091,7 @@
         <button type="button" class="solang-btn-icon" data-tail-shift="1">+1s</button>
         <button type="button" class="solang-btn-icon" data-tail-shift="2">+2s</button>
       </div>
-      <input type="text" id="solang-flag-note" class="solang-flag-note" maxlength="300" placeholder="Optional note (e.g. 'skit until 2:45', 'ENHYPEN Bite Me cover')" />
+      <input type="text" id="solang-flag-note" class="solang-flag-note" maxlength="300" placeholder="Optional note (e.g. 'song is DUMB HOT! by izna', 'skit until 2:45')" />
       <div style="display:flex;justify-content:flex-end;gap:6px;">
         <button type="button" class="solang-btn-icon" id="solang-flag-cancel">Cancel</button>
         <button type="button" class="solang-btn-icon solang-btn-active" id="solang-flag-submit">Submit Flag</button>
@@ -1491,8 +1495,8 @@
     const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
     const displayFrom = flagScopeStartSec !== null ? flagScopeStartSec : nowSec;
     const displayBefore = flagScopeEndSec !== null ? flagScopeEndSec : nowSec;
-    if (flagScopeBeforeBtn) flagScopeBeforeBtn.textContent = `Before here (${formatFlagTime(displayBefore)})`;
-    if (flagScopeFromBtn) flagScopeFromBtn.textContent = `From here (${formatFlagTime(displayFrom)})`;
+    if (flagScopeBeforeBtn) flagScopeBeforeBtn.textContent = `Fix before here (${formatFlagTime(displayBefore)})`;
+    if (flagScopeFromBtn) flagScopeFromBtn.textContent = `Good before / fix after (${formatFlagTime(displayFrom)})`;
     if (quickOpenEditorBtn) quickOpenEditorBtn.textContent = `✏️ Open in Editor (${formatFlagTime(nowSec)})`;
     const totalLines = Array.isArray(songData && songData.lyrics) ? songData.lyrics.length : 0;
     const verifiedLines = totalLines > 0 ? songData.lyrics.filter((l) => Boolean(l && l.verified)).length : 0;
@@ -1528,7 +1532,19 @@
               : '🎙 Vocal Align';
     }
     flagScopeBtns.forEach((b) => b.classList.toggle('solang-btn-active', b.getAttribute('data-scope') === flagScopeType));
-    if (flagRangeRow) flagRangeRow.style.display = flagScopeType === 'range' ? 'flex' : 'none';
+    if (flagRangeRow) flagRangeRow.style.display = flagScopeType === 'full' ? 'none' : 'flex';
+    const flagStartLabel = overlay.querySelector('#solang-flag-start-label');
+    const flagEndLabel = overlay.querySelector('#solang-flag-end-label');
+    const flagRangeArrow = overlay.querySelector('#solang-flag-range-arrow');
+    const showStart = flagScopeType === 'from' || flagScopeType === 'range';
+    const showEnd = flagScopeType === 'before' || flagScopeType === 'range';
+    if (flagStartLabel) flagStartLabel.style.display = flagScopeType === 'from' ? 'inline' : 'none';
+    if (flagStartInput) flagStartInput.style.display = showStart ? '' : 'none';
+    if (flagSetStartBtn) flagSetStartBtn.style.display = showStart ? '' : 'none';
+    if (flagRangeArrow) flagRangeArrow.style.display = flagScopeType === 'range' ? 'inline' : 'none';
+    if (flagEndLabel) flagEndLabel.style.display = flagScopeType === 'before' ? 'inline' : 'none';
+    if (flagEndInput) flagEndInput.style.display = showEnd ? '' : 'none';
+    if (flagSetEndBtn) flagSetEndBtn.style.display = showEnd ? '' : 'none';
     const showTailShift = flagScopeType !== 'full' && selectedFlagIssues.has('wrong_timing');
     if (flagOffsetRow) flagOffsetRow.style.display = showTailShift ? 'flex' : 'none';
     flagTailShiftBtns.forEach((b) => {
@@ -1540,11 +1556,15 @@
   function buildCurrentScopePayload() {
     const nowSec = Math.max(0, Math.round((getVideo()?.currentTime || 0) * 10) / 10);
     if (flagScopeType === 'before') {
-      const en = flagScopeEndSec !== null ? flagScopeEndSec : nowSec;
+      const raw = flagEndInput ? flagEndInput.value.trim() : '';
+      const en = raw ? parseFlagTime(raw) : (flagScopeEndSec !== null ? flagScopeEndSec : nowSec);
+      if (en === null) return { error: 'Enter a valid time (e.g. 1:23)' };
       return { scope: { type: 'range', endSec: en } };
     }
     if (flagScopeType === 'from') {
-      const s = flagScopeStartSec !== null ? flagScopeStartSec : nowSec;
+      const raw = flagStartInput ? flagStartInput.value.trim() : '';
+      const s = raw ? parseFlagTime(raw) : (flagScopeStartSec !== null ? flagScopeStartSec : nowSec);
+      if (s === null) return { error: 'Enter a valid time (e.g. 1:23)' };
       return { scope: { type: 'from', startSec: s } };
     }
     if (flagScopeType === 'range') {
@@ -1615,9 +1635,11 @@
         if (nextScope === 'before') {
           flagScopeStartSec = null;
           flagScopeEndSec = nowSec;
+          if (flagEndInput) flagEndInput.value = formatFlagTime(nowSec);
         } else if (nextScope === 'from') {
           flagScopeStartSec = nowSec;
           flagScopeEndSec = null;
+          if (flagStartInput) flagStartInput.value = formatFlagTime(nowSec);
         } else if (nextScope === 'range') {
           if (flagScopeStartSec === null) {
             flagScopeStartSec = nowSec;
@@ -1652,6 +1674,17 @@
       if (!inp) return;
       ['keydown', 'keyup', 'keypress', 'click'].forEach((evt) => {
         inp.addEventListener(evt, (e) => e.stopPropagation());
+      });
+      inp.addEventListener('input', () => {
+        const parsed = parseFlagTime(inp.value);
+        if (parsed === null) return;
+        if (inp === flagStartInput) {
+          flagScopeStartSec = parsed;
+          if (flagScopeFromBtn) flagScopeFromBtn.textContent = `Good before / fix after (${formatFlagTime(parsed)})`;
+        } else if (inp === flagEndInput) {
+          flagScopeEndSec = parsed;
+          if (flagScopeBeforeBtn) flagScopeBeforeBtn.textContent = `Fix before here (${formatFlagTime(parsed)})`;
+        }
       });
     });
 
